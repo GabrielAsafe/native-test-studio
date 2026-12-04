@@ -307,7 +307,7 @@ F8 executa a instrução atual mesmo quando a captura ainda está a atualizar; a
 | Mobile | `tap`, `tapAndHold`, `setText`, `clearText`, `getText`, `getAttribute`, `verifyElementVisible/NotVisible`, `verifyElementExist/NotExist`, `waitForElementPresent/Visible`, `swipe`, `pressBack`, `hideKeyboard`, `getDeviceHeight/Width`, `delay`, `startExistingApplication`, `closeApplication` |
 | TestObject | XPath e estratégias suportadas pela implementação; locators novos/legados, `.rs` em subpastas, parâmetros simples, aliases |
 | FailureHandling | `STOP_ON_FAILURE`, `CONTINUE_ON_FAILURE`, `OPTIONAL`; `CONTINUE_ON_FAILURE` marca falha e permite continuar |
-| Test Suites | Sequenciais; JVM separada por caso; sem hooks executáveis, reruns, data binding ou driver reuse |
+| Test Suites | Sequenciais; JVM separada por caso; aceita templates Katalon com hooks vazios (`@SetupTestCase`, `@SetUp`, `@TearDown`, `@TearDownTestCase`); sem hooks executáveis, reruns, data binding ou driver reuse |
 | Debug | JDI/JDWP em localhost; um caso/feature/script por sessão; breakpoints em Groovy |
 | Análise | Java real, análise Groovy adicional consultiva; sem importação completa de build Java/Groovy Maven/Gradle |
 | APIs não suportadas | WebUI, WS, Windows, LLM, TestNG, TestData, checkpoints, execução de TestCaseFactory, perfis/GlobalVariable, listeners, CustomKeywords dinâmicos, Appium direto e iOS; alguns imports são apenas classes de compatibilidade |

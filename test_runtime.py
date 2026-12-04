@@ -63,6 +63,63 @@ class RunnerTests(unittest.TestCase):
     def test_suite_rejects_executable_hook(self):
         project.create_case(self.root,'A');suite=project.create_suite(self.root,'US3',['Test Cases/A.tc']);suite.with_suffix('.groovy').write_text('println "hello"')
         with self.assertRaisesRegex(StudioError,'hooks'):runner.suite_cases(self.root,suite)
+    def test_katalon_generated_suite_hooks(self):
+        import json
+        for name in ('A','B'):
+            project.create_case(self.root,name)
+        suite=project.create_suite(self.root,'US1',['Test Cases/A.tc','Test Cases/B.tc'])
+        hook=suite.with_suffix('.groovy')
+        hook.write_text("""import static com.kms.katalon.core.testobject.ObjectRepository.findTestObject
+import com.kms.katalon.core.annotation.SetUp
+import com.kms.katalon.core.annotation.SetupTestCase
+import com.kms.katalon.core.annotation.TearDown
+import com.kms.katalon.core.annotation.TearDownTestCase
+
+/** Generated Katalon suite template. */
+@SetUp(skipped = true) // Set false to activate.
+def setUp() {
+    // Put your code here.
+}
+@TearDown(skipped = true)
+def tearDown() {
+    // Put your code here.
+}
+@SetupTestCase(skipped = true)
+def setupTestCase() {
+    // Put your code here.
+}
+@TearDownTestCase(skipped = true)
+def tearDownTestCase() {
+    // Put your code here.
+}
+""")
+        original=hook.read_bytes()
+        self.assertEqual([x.stem for x in runner.suite_cases(self.root,suite)],['A','B'])
+        calls=[]
+        def fake_check(cmd,**kwargs):
+            if 'nativebridge.RunMain' in cmd:
+                calls.append(cmd[-1])
+        args=SimpleNamespace(project=str(self.root),target=str(suite),serial=None,adb='adb',debug=False,port=5005,classpath='unused',glue=None,fail_fast=False)
+        with patch.object(runner,'tool',lambda x:x),patch.object(runner,'check',fake_check):
+            self.assertEqual(runner.run(args),0)
+        report=json.loads(next((self.root/'Reports').rglob('summary.json')).read_text())
+        self.assertEqual([x['target'] for x in report['results']],['Test Cases/A.tc','Test Cases/B.tc'])
+        self.assertEqual([x['status'] for x in report['results']],['PASS','PASS'])
+        self.assertEqual(len(calls),2)
+        self.assertEqual(hook.read_bytes(),original)
+
+    def test_suite_setup_case_annotation_spellings(self):
+        project.create_case(self.root,'A')
+        suite=project.create_suite(self.root,'US1',['Test Cases/A.tc'])
+        hook=suite.with_suffix('.groovy')
+        for annotation in ('SetupTestCase','SetUpTestCase'):
+            with self.subTest(annotation=annotation):
+                hook.write_text(f'@{annotation}(skipped = true)\ndef setupTestCase() {{ /* empty */ }}')
+                self.assertEqual([x.stem for x in runner.suite_cases(self.root,suite)],['A'])
+                hook.write_text(f'@{annotation}(skipped = false)\ndef setupTestCase() {{ println "active" }}')
+                with self.assertRaisesRegex(StudioError,'hooks'):
+                    runner.suite_cases(self.root,suite)
+
     def test_artifacts(self):
         from execution import artifact
         s=project.create_case(self.root,'A');self.assertEqual(artifact(self.root,s)[0],'case');self.assertEqual(artifact(self.root,'Test Cases/A.tc')[0],'case')

@@ -44,7 +44,9 @@ def suite_cases(root,path):
         text=re.sub(r'/\*.*?\*/|(?m://[^\n]*)','',hook.read_text(encoding='utf-8-sig'),flags=re.S)
         text=re.sub(r'(?m)^\s*(?:import|package)\s+[^\n]+','',text).strip()
         # Katalon's generated empty lifecycle hooks are safe to skip. Any body is rejected.
-        text=re.sub(r'@(?:SetUp|TearDown|SetUpTestCase|TearDownTestCase)\s*(?:\(\s*(?:skipped\s*=\s*(?:true|false))?\s*\))?\s*(?:(?:public|private|protected)\s+)?(?:def|void)\s+\w+\s*\(\s*\)\s*\{\s*\}', '', text).strip()
+        # Native suite templates use SetupTestCase (lowercase u); retain the legacy
+        # spelling SetUpTestCase for empty templates already accepted by this runtime.
+        text=re.sub(r'@(?:SetUp|TearDown|SetupTestCase|SetUpTestCase|TearDownTestCase)\s*(?:\(\s*(?:skipped\s*=\s*(?:true|false))?\s*\))?\s*(?:(?:public|private|protected)\s+)?(?:def|void)\s+\w+\s*\(\s*\)\s*\{\s*\}', '', text).strip()
         if text: raise StudioError('Suite tem hooks Groovy não suportados nesta versão: '+str(hook))
     cases=[]
     for link in doc.findall('testCaseLink'):

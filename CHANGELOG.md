@@ -20,3 +20,8 @@ Este histórico foi recuperado dos 12 ZIPs distribuídos durante o desenvolvimen
 ## Documentação após v0.6.0
 
 README consolidado, instruções Fedora e Git, histórico reconstruído e exclusões de artefactos locais. Nenhum código funcional alterado nesta etapa. Os testes SmartPantry anteriormente executados pelo utilizador passaram nos dois motores; a verificação de paridade continua a ser necessária para futuras alterações.
+
+## Correção em desenvolvimento (feat/test-suite-lifecycle)
+
+- Reconhece a anotação nativa `@SetupTestCase` em templates de suite com hooks vazios, mantendo a grafia `@SetUpTestCase` anteriormente aceite.
+- Testes de regressão para os quatro hooks vazios, ordem dos casos e rejeição de hooks executáveis. Hooks com corpo continuam não suportados.
