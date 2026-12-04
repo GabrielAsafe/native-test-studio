@@ -8,7 +8,7 @@ from PIL import ImageTk
 from lxml import etree
 from android import Device, adb_devices, StudioError, HierarchyBusy, validate_action, groovy_string, xpath_literal
 from capture import Capture, inspect_snapshot, same_frame, preferred_hit
-from debug_protocol import event as protocol_event, source_file
+from debug_protocol import event as protocol_event, source_file, source_key, breakpoint_command, load_breakpoints, save_breakpoints
 import project as p
 import object_sync as sync
 
@@ -19,7 +19,7 @@ class Studio(tk.Tk):
     def __init__(self,root=None):
         super().__init__(); self.title('Native Test Studio · Katalon workspace'); self.geometry('1500x900'); self.minsize(1000,650)
         self.rootdir=None; self.file=None; self.original=None; self.original_text=''; self.device=None; self.img=None; self.hierarchy=None; self.photo=None; self.node=None; self.selected_node=None; self.rect=None; self.scale=1; self.offset=(0,0); self.busy=False; self.proc=None; self.debugproc=None; self.events=queue.Queue(); self.breakpoints={}; self.closing=False; self.sync_fingerprint=None; self.sync_process=None; self.debug_port=None; self.debug_attaching=False; self.debug_log_tail=''; self.sync_start_fingerprint=None; self.open_tabs=[]; self.tab_positions={}
-        self.capture_epoch=0; self.capture_tasks={}; self.next_screen=0; self.next_tree=0; self.frame_time=0; self.debug_state='idle'; self.debug_location=None; self.pause_capture_pending=False; self.active_target=None; self.hover_point=None; self.debug_ended=False; self.keyword_active=False; self.active_xpath=''; self.action_overlay=None; self.pause_frozen=False
+        self.capture_epoch=0; self.capture_tasks={}; self.next_screen=0; self.next_tree=0; self.frame_time=0; self.debug_state='idle'; self.debug_location=None; self.pause_capture_pending=False; self.active_target=None; self.hover_point=None; self.debug_ended=False; self.keyword_active=False; self.active_xpath=''; self.action_overlay=None; self.pause_frozen=False; self.pause_deadline=0; self.debug_buttons=[]; self.debug_armed=False
         self.style=ttk.Style(self); self.style.theme_use('clam'); self.style.configure('Treeview',background='#202832',foreground=FG,fieldbackground='#202832',rowheight=24); self.style.map('Treeview',background=[('selected','#365b83')]); self.style.configure('TButton',padding=5,background='#343b45',foreground=FG); self.style.map('TButton',background=[('active','#46505e')]); self.style.configure('TFrame',background='#25282e'); self.style.configure('TLabel',background='#25282e',foreground=FG); self.style.configure('TCheckbutton',background='#25282e',foreground=FG); self.style.configure('TPanedwindow',background='#343b45'); self.style.configure('TCombobox',fieldbackground='#303640',foreground=FG); self.configure(bg='#25282e')
         self.build(); self.bind('<F5>',lambda e:self.guard(self.run_native)); self.bind('<F6>',lambda e:self.guard(lambda:self.run_native(True))); self.protocol('WM_DELETE_WINDOW',self.close); self.after(80,self.poll); self.after(250,self.auto_refresh); self.after(5000,self.auto_sync_tick); self.after(350,lambda:self.list_devices() if not self.busy and not self.proc else None)
         if root: self.open_project(Path(root))
@@ -64,7 +64,8 @@ class Studio(tk.Tk):
         r=ttk.Frame(right); r.pack(fill='x'); ttk.Combobox(r,textvariable=self.action,state='readonly',values=['tap','set text','verify visible','verify absent','long press','scroll and tap','scroll down','scroll up','back','wait','launch'],width=15).pack(side='left'); self.button(r,'Testar ação',self.test_action); self.button(r,'Inserir Groovy',self.insert_groovy)
         console=ttk.Frame(outer); outer.add(console,weight=1); cb=ttk.Frame(console); cb.pack(fill='x'); ttk.Label(cb,text='RUN / DEBUG').pack(side='left'); self.button(cb,'Limpar',lambda:self.console.delete('1.0','end')); self.input_target=tk.StringVar(value='Processo'); self.debug_controls=ttk.Frame(cb); self.debug_controls.pack(side='left'); self.debug_controls.pack_forget();
         self.debug_status=tk.StringVar(value='Idle');ttk.Label(cb,textvariable=self.debug_status).pack(side='left',padx=6)
-        for name,cmd in [('Resume','cont'),('Step Into','step'),('Step Over','next'),('Step Out','out'),('Locals','locals'),('Stack','where')]:self.button(self.debug_controls,name,lambda c=cmd:self.jdb(c))
+        for name,cmd in [('Resume','cont'),('Step Into','step'),('Step Over','next'),('Step Out','out'),('Locals','locals'),('Stack','where')]:
+            button=ttk.Button(self.debug_controls,text=name,command=lambda c=cmd:self.guard(lambda:self.jdb(c)),state='disabled');button.pack(side='left',padx=2,pady=2);self.debug_buttons.append(button)
         tabs=ttk.Notebook(console);tabs.pack(fill='both',expand=True)
         self.console=tk.Text(tabs,height=8,bg='#10161d',fg='#d6e0e9',font=('DejaVu Sans Mono',10),wrap='word');tabs.add(self.console,text='Console');self.console.bind('<Double-1>',lambda e:self.guard(lambda:self.open_log_source(e)))
         self.variables=tk.Text(tabs,height=8,bg='#10161d',fg='#d6e0e9',font=('DejaVu Sans Mono',10),state='disabled');tabs.add(self.variables,text='Variables')
@@ -98,7 +99,10 @@ class Studio(tk.Tk):
         p.descriptor(path)
         if self.proc or self.sync_process:raise StudioError('Termina a execução/sincronização antes de trocar de projeto.')
         if not self.ask_save():return
-        self.rootdir=path.resolve(); self.package.set('');self.alias_value.set('');self.open_tabs=[];self.tab_positions={};self.render_tabs(); self.file=None; self.original=None; self.original_text=''; self.editor.delete('1.0','end'); self.editor.edit_reset(); self.filelabel.set('Nenhum ficheiro aberto'); self.title('Native Test Studio · '+str(self.rootdir)); self.refresh_tree(); self.status.set(str(self.rootdir)); self.sync_fingerprint=None; self.after(100,lambda:self.guard(self.maybe_setup_sync))
+        self.rootdir=path.resolve(); self.breakpoints={}
+        try:self.breakpoints=load_breakpoints(self.rootdir)
+        except (OSError,ValueError,TypeError,KeyError) as e:self.log('[Debug] Não foi possível carregar breakpoints: '+str(e)+'\n')
+        self.log(f'[Debug] {len(self.breakpoints)} breakpoints locais carregados.\n'); self.package.set('');self.alias_value.set('');self.open_tabs=[];self.tab_positions={};self.render_tabs(); self.file=None; self.original=None; self.original_text=''; self.editor.delete('1.0','end'); self.editor.edit_reset(); self.filelabel.set('Nenhum ficheiro aberto'); self.title('Native Test Studio · '+str(self.rootdir)); self.refresh_tree(); self.status.set(str(self.rootdir)); self.sync_fingerprint=None; self.after(100,lambda:self.guard(self.maybe_setup_sync))
     def new(self,template,copy=False):
         src=None
         if template:
@@ -279,7 +283,7 @@ class Studio(tk.Tk):
                             try:self.sync_fingerprint=sync.fingerprint(self.rootdir,sync.load_config(self.rootdir))
                             except OSError:self.sync_fingerprint=None
                     if self.proc is ev[1]:
-                        self.proc=None;self.debug_port=None;self.debug_attaching=False;self.debug_state='idle';self.pause_capture_pending=False;self.debug_location=None;self.active_target=None;self.keyword_active=False;self.active_xpath='';self.devices.configure(state='readonly')
+                        self.proc=None;self.debug_port=None;self.debug_attaching=False;self.debug_state='idle';self.update_debug_buttons();self.pause_capture_pending=False;self.debug_location=None;self.active_target=None;self.keyword_active=False;self.active_xpath='';self.devices.configure(state='readonly')
                         self.debug_status.set('Terminado' if ev[2]==0 else 'Falhou / interrompido');self.mark_debug_line();self.editor.configure(state='normal');self.invalidate_capture();self.request_capture('tree')
                         if self.debugproc and self.debugproc.poll() is None:
                             try:os.killpg(self.debugproc.pid,signal.SIGTERM)
@@ -327,7 +331,6 @@ class Studio(tk.Tk):
         del self.capture_tasks[kind]
         if epoch!=self.capture_epoch or (self.pause_frozen and kind=='screen'):return
         if error:
-            if kind=='screen' and self.pause_capture_pending:self.pause_capture_pending=False
             if kind=='tree':
                 self.capture_label.set(str(error));self.next_tree=time.monotonic()+1
             else:
@@ -335,8 +338,7 @@ class Studio(tk.Tk):
             return
         same=same_frame(self.img,result.image)
         if result.timestamp<self.frame_time and not same:return
-        if kind=='screen' and self.pause_capture_pending:self.pause_capture_pending=False
-        if kind=='tree' and self.pause_capture_pending:self.pause_capture_pending=False
+        if kind=='tree' and result.hierarchy is not None:self.pause_capture_pending=False
         if not same:
             self.hierarchy=None;self.node=None;self.selected_node=None;self.inspect.set('Ecrã mudou — a atualizar testIDs.');self.next_tree=min(self.next_tree,time.monotonic()+.25)
         self.img=result.image;self.frame_time=max(self.frame_time,result.timestamp)
@@ -358,6 +360,8 @@ class Studio(tk.Tk):
         self.capture_label.set(f'{len(self.hierarchy.nodes)} elementos · hover disponível' if self.hierarchy else result.note)
     def auto_refresh(self):
         if not self.closing:
+            if self.pause_capture_pending and time.monotonic()>=self.pause_deadline:
+                self.pause_capture_pending=False;self.log('[Inspector] Ainda sem hierarquia estável; podes avançar ou pedir nova captura.\n')
             if self.device and not self.busy and not self.pause_frozen and (self.live.get() or self.proc or self.pause_capture_pending):
                 now=time.monotonic()
                 if now>=self.next_screen:self.request_capture('screen')
@@ -556,12 +560,15 @@ class Studio(tk.Tk):
             if not sources:return
             for source in sources: cmd+=['--source',str(source)]
         if debug:
+            if not self.breakpoints:
+                raise StudioError('Sem breakpoints neste projeto. Abre o Groovy dos steps, clica na margem de uma linha executável e volta a selecionar o Test Case.')
+            self.debug_armed=False
             if not shutil.which('java'):raise StudioError('Instala um JDK com o módulo jdk.jdi.')
             import socket
             with socket.socket() as sock:sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
             self.debug_port=port;self.debug_attaching=False;self.debug_ended=False;cmd+=['--debug','--port',str(port)]
-        self.active_target=path;self.debug_state='starting' if debug else 'running';self.debug_status.set('A compilar…');self.debug_location=None;self.mark_debug_line();self.clear_debug_panels()
-        self.log(f'\n[Native MVP 0.5 · {kind} · {path.relative_to(root)}]\n')
+        self.active_target=path;self.debug_state='starting' if debug else 'running';self.update_debug_buttons();self.debug_status.set('A compilar…');self.debug_location=None;self.mark_debug_line();self.clear_debug_panels()
+        self.log(f'\n[Native MVP 0.5.1 · {kind} · {path.relative_to(root)}]\n')
         self.keyword_active=False;self.active_xpath='';self.mobile_action_label.set('');self.start_process(cmd,cwd=root);self.editor.configure(state='disabled');self.devices.configure(state='disabled');self.invalidate_capture()
     def run_external(self):
         root=self.require_project();
@@ -593,7 +600,14 @@ class Studio(tk.Tk):
         controller=Path(__file__).with_name('runtime')/'debug'/'DebugController.java'
         self.start_process(['java','--add-modules','jdk.jdi',str(controller),str(self.debug_port)],cwd=self.rootdir,debug=True)
     def send_breakpoints(self):
-        for (_,line),cls in self.breakpoints.items():self.send(f'break {cls} {line}',self.debugproc)
+        # Compute the source key again from the saved code, not from stale class names.
+        commands={breakpoint_command(path,line) for path,line in self.breakpoints}
+        if not commands:raise StudioError('Sem breakpoints: execução Debug cancelada.')
+        for command in sorted(commands):self.send(command,self.debugproc)
+        self.log(f'[Debug] A registar {len(commands)} breakpoint(s); JVM ainda suspensa.\n')
+        self.send(f'arm {len(commands)}',self.debugproc)
+    def update_debug_buttons(self):
+        for button in self.debug_buttons:button.configure(state='normal' if self.debug_state=='paused' else 'disabled')
     def panel(self,widget,text):
         widget.configure(state='normal');widget.delete('1.0','end');widget.insert('1.0',text);widget.configure(state='disabled')
     def clear_debug_panels(self):
@@ -615,16 +629,21 @@ class Studio(tk.Tk):
 
     def handle_debug(self,kind,fields):
         if kind=='READY':
-            self.debug_attaching=False;self.send_breakpoints();self.send('cont',self.debugproc);self.log('[Debug] Breakpoints registados. Execução iniciada automaticamente.\n')
+            self.debug_attaching=False;self.send_breakpoints()
+        elif kind=='ARMED':
+            self.debug_armed=True;self.log(f'[Debug] {fields[0]} breakpoint(s) registado(s); a iniciar execução.\n')
+        elif kind=='ARM_FAILED':
+            self.log('[Debug] '+fields[0]+'; execução cancelada.\n');self.stop_process()
         elif kind=='BOUND':self.log(f'[Debug] Breakpoint confirmado: {fields[2]}:{fields[1]}\n')
         elif kind=='UNBOUND':self.log(f'[Debug] Aviso: breakpoint não atingível/sem bytecode nesta execução: {fields[0]}:{fields[1]}\n')
+        elif kind=='UNHIT':self.log(f'[Debug] Breakpoint confirmado mas não atingido: {fields[0]}:{fields[1]}\n')
         elif kind=='REGISTERED':self.log(f'[Debug] Breakpoint registado: {fields[0]}:{fields[1]}\n')
         elif kind=='REMOVED':self.log(f'[Debug] Breakpoint removido: {fields[0]}:{fields[1]}\n')
         elif kind=='RUNNING':
-            self.debug_state='running';self.debug_status.set('A executar…');self.debug_location=None;self.pause_capture_pending=False;self.mark_debug_line();self.clear_debug_panels();self.invalidate_capture()
+            self.debug_state='running';self.update_debug_buttons();self.debug_status.set('A executar…');self.debug_location=None;self.pause_capture_pending=False;self.mark_debug_line();self.clear_debug_panels();self.invalidate_capture()
         elif kind=='PAUSED':
-            reason,cls,src,line,method=fields;line=int(line);self.debug_state='paused';self.keyword_active=False;self.active_xpath='';self.debug_status.set(f'Pausado · {src.rsplit("/",1)[-1]}:{line}');self.log(f'[Debug] {reason} · {cls}.{method} ({src}:{line})\n')
-            self.invalidate_capture();self.pause_capture_pending=bool(self.device);self.request_capture('screen');self.request_capture('tree')
+            reason,cls,src,line,method=fields;line=int(line);self.debug_state='paused';self.update_debug_buttons();self.keyword_active=False;self.active_xpath='';self.debug_status.set(f'Pausado · {src.rsplit("/",1)[-1]}:{line}');self.log(f'[Debug] {reason} · {cls}.{method} ({src}:{line})\n')
+            self.invalidate_capture();self.pause_capture_pending=bool(self.device);self.pause_deadline=time.monotonic()+8;self.request_capture('screen');self.request_capture('tree')
             path=source_file(self.rootdir,cls,src)
             self.debug_location=(path,line) if path else None
             if path and not self.dirty():
@@ -635,28 +654,34 @@ class Studio(tk.Tk):
             self.mark_debug_line()
         elif kind=='LOCALS':self.panel(self.variables,fields[0])
         elif kind=='STACK':self.panel(self.stack_view,fields[0])
-        elif kind=='ENDED':self.debug_ended=True;self.debug_status.set('JVM terminou')
+        elif kind=='ENDED':self.debug_ended=True;self.debug_state='ended';self.update_debug_buttons();self.debug_status.set('JVM terminou')
         elif kind in ('INFO','ERROR'):
             self.log('[Debug] '+fields[0]+'\n')
-            if kind=='ERROR' and self.debug_state=='resuming':self.debug_state='paused';self.debug_status.set('Pausado · erro no comando')
+            if kind=='ERROR' and self.debug_state=='resuming':self.debug_state='paused';self.update_debug_buttons();self.debug_status.set('Pausado · erro no comando')
+            elif kind=='ERROR' and not self.debug_armed:self.stop_process()
     def jdb(self,cmd):
-        if not self.debugproc or self.debug_state!='paused':raise StudioError('O código precisa de estar pausado num breakpoint.')
+        if not self.debugproc or self.debug_state!='paused':
+            self.status.set('Step/Resume disponível quando o debugger estiver pausado.');return
         if cmd in ('cont','step','next','out'):
             if self.pause_capture_pending:
                 self.status.set('A aguardar a captura deste breakpoint; tenta novamente.');return
-            self.debug_state='resuming';self.debug_status.set('A retomar…')
+            self.debug_state='resuming';self.update_debug_buttons();self.debug_status.set('A retomar…')
         self.send(cmd,self.debugproc)
     def breakpoint(self,line=None):
         if not self.file or self.file.suffix!='.groovy':raise StudioError('Abre um ficheiro Groovy.')
         line=line or int(self.editor.index('insert').split('.')[0]); key=(str(self.file),line)
-        if key in self.breakpoints:
-            cls=self.breakpoints.pop(key); cmd=f'clear {cls} {line}'
+        remove=key in self.breakpoints
+        if remove:self.breakpoints.pop(key)
         else:
-            txt=self.editor.get('1.0','end-1c'); pm=re.search(r'^\s*package\s+([\w.]+)',txt,re.M); cm=re.search(r'\bclass\s+(\w+)',txt); default=((pm[1]+'.') if pm else '')+(cm[1] if cm else self.file.stem); cls=default
-            if not re.fullmatch(r'[\w.$]+',cls):raise StudioError('Nome de classe inválido.')
-            self.breakpoints[key]=cls; cmd=f'break {cls} {line}'
-        self.draw_lines(); self.log('[Breakpoint local] '+cmd+'\n');
-        if self.debugproc and self.debugproc.poll() is None and not self.debug_attaching:self.send(cmd,self.debugproc)
+            text=self.editor.get(f'{line}.0',f'{line}.end').strip()
+            if not text or text.startswith(('//','/*','*','package ','import ')) or text in ('{','}'):
+                self.status.set('Escolhe uma linha Groovy executável.');return
+            self.breakpoints[key]=source_key(self.file)
+        try:save_breakpoints(self.rootdir,self.breakpoints)
+        except (OSError,ValueError) as e:self.log('[Debug] Não foi possível guardar breakpoints: '+str(e)+'\n')
+        self.draw_lines(); self.log(f'[Breakpoint local] {"removido" if remove else "adicionado"}: {self.file.name}:{line} ({len(self.breakpoints)} no projeto)\n')
+        if self.debugproc and self.debugproc.poll() is None and not self.debug_attaching:
+            self.send(breakpoint_command(self.file,line,remove),self.debugproc)
         else:self.log('Breakpoint guardado para a próxima execução Debug.\n')
     def send(self,s,proc=None):
         proc=proc or (self.debugproc if self.input_target.get()=='Debugger' else self.proc)

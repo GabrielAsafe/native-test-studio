@@ -5,7 +5,7 @@ from unittest.mock import patch
 from PIL import Image
 from android import Hierarchy, Device, hierarchy_lock, HierarchyBusy
 from capture import inspect_snapshot, same_frame, preferred_hit
-from debug_protocol import event, source_file
+from debug_protocol import event, source_file, source_key, breakpoint_command, load_breakpoints, save_breakpoints
 import project
 
 ROOT=Path(__file__).resolve().parent
@@ -38,6 +38,16 @@ class CaptureTests(unittest.TestCase):
             self.assertIsNone(source_file(root,'other.US3','other/US3.groovy'))
             line='@DEBUG\tPAUSED\t'+base64.b64encode('olá'.encode()).decode()+'\n'
             self.assertEqual(event(line,'@DEBUG'),('PAUSED',['olá']));self.assertIsNone(event('@DEBUG\tPAUSED\t!','@DEBUG'))
+
+    def test_breakpoints_persist_by_source_not_class_name(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,{'XDG_CONFIG_HOME':tmp}):
+            root=project.new_project(Path(tmp)/'test');src=root/'Include/scripts/groovy/repo/US3.groovy';src.parent.mkdir(parents=True,exist_ok=True)
+            src.write_text('/* class Wrong {} */\npackage repo\nclass Real {}\n')
+            self.assertEqual(source_key(src),'repo/US3.groovy')
+            save_breakpoints(root,{(str(src),3):'repo/US3.groovy'})
+            self.assertEqual(load_breakpoints(root),{(str(src),3):'repo/US3.groovy'})
+            other=project.new_project(Path(tmp)/'other');self.assertEqual(load_breakpoints(other),{})
+            save_breakpoints(root,{});self.assertEqual(load_breakpoints(root),{})
 
 @unittest.skipUnless(shutil.which('java') and shutil.which('javac'),'JDK required')
 class RealDebugTests(unittest.TestCase):
@@ -98,7 +108,7 @@ public class DebugDemo {
                         if msg and msg[0]==kind:return msg[1]
                     self.fail('Missing '+kind)
                 def cmd(x):ctrl.stdin.write(x+'\n');ctrl.stdin.flush()
-                wait('READY');cmd('break repo.DebugDemo 11');wait('REGISTERED');cmd('cont');wait('RUNNING');self.assertEqual(wait('PAUSED')[3],'11');self.assertIn('x = 7',wait('LOCALS')[0]);wait('STACK')
+                wait('READY');cmd('arm 0');wait('ARM_FAILED');self.assertEqual(state.read_text(),'before');cmd(breakpoint_command(src,11));wait('REGISTERED');cmd('arm 1');self.assertEqual(wait('ARMED'),['1']);wait('RUNNING');wait('BOUND');self.assertEqual(wait('PAUSED')[3],'11');self.assertIn('x = 7',wait('LOCALS')[0]);wait('STACK')
                 device=Device(str(adb),'fake');before=inspect_snapshot(device);self.assertEqual(preferred_hit(before.hierarchy.hits(20,30)).attrs['resource-id'],'add-product-button')
                 cmd('next');wait('RUNNING');self.assertEqual(wait('PAUSED')[3],'12');wait('LOCALS');wait('STACK')
                 after=inspect_snapshot(device);self.assertEqual(preferred_hit(after.hierarchy.hits(20,30)).attrs['resource-id'],'product-name-input');self.assertFalse(same_frame(before.image,after.image))

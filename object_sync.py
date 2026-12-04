@@ -131,7 +131,7 @@ def source_inventory(react,legacy_parser=None):
         data=merge_legacy_inventory(data,json.loads(extra.stdout),react)
     return data
 
-def sync(root,react,package='',exclude=(),ignore=(),strict=False,write=True,inventory=None,ui_xml=(),legacy_parser=None):
+def sync(root,react,package='',exclude=(),ignore=(),strict=False,write=True,inventory=None,ui_xml=(),legacy_parser=None,quiet=False):
     root=Path(root).resolve(); p.descriptor(root); react=Path(react).resolve(); package=package or android_package(react); inventory=source_inventory(react,legacy_parser) if inventory is None else inventory
     entries=repo_entries(root); warnings=[]; rows=[]; plans={}; semantic_paths=collections.defaultdict(set)
     from lxml import etree
@@ -182,7 +182,8 @@ def sync(root,react,package='',exclude=(),ignore=(),strict=False,write=True,inve
         for row in rows:
             if row['status']=='planned':row['status']='created'
     p.atomic(root/'Reports/NativeStudio/react-sync.json',json.dumps(report,indent=2,ensure_ascii=False)+'\n')
-    for w in active:print(f"[WARN {w['code']}] {w['source']}:{w['line']} {w['message']}",flush=True)
+    for w in active if not quiet or blocked else []:print(f"[WARN {w['code']}] {w['source']}:{w['line']} {w['message']}",flush=True)
+    if quiet and active and not blocked:print("[Sync React] Avisos detalhados: Reports/NativeStudio/react-sync.json",flush=True)
     print(f"[Sync React] {len(rows)} elementos; {report['written']} novos; {len(active)} avisos; {report['suppressed_warnings']} filtrados.",flush=True)
     return report
 
@@ -221,7 +222,7 @@ def configured_sync(root):
     cfg=load_config(root)
     if not cfg.get('enabled') or not cfg.get('react'):return None
     if not Path(cfg['react']).is_dir():raise StudioError('Raiz React configurada não existe.')
-    return sync(root,cfg['react'],cfg.get('package',''),cfg.get('exclude',[]),cfg.get('ignore',[]),cfg.get('strict',False),legacy_parser=cfg.get('legacy_parser'))
+    return sync(root,cfg['react'],cfg.get('package',''),cfg.get('exclude',[]),cfg.get('ignore',[]),cfg.get('strict',False),legacy_parser=cfg.get('legacy_parser'),quiet=True)
 
 def main():
     ap=argparse.ArgumentParser();ap.add_argument('--project',required=True);ap.add_argument('--react');ap.add_argument('--package',default='');ap.add_argument('--exclude',action='append',default=[]);ap.add_argument('--ignore',action='append',default=[]);ap.add_argument('--strict',action='store_true');ap.add_argument('--preview',action='store_true');ap.add_argument('--aliases-only',action='store_true');ap.add_argument('--ui-xml',action='append',default=[]);ap.add_argument('--tsx-parser',help='Parser tsx_inventory.cjs original (opcional)');a=ap.parse_args()

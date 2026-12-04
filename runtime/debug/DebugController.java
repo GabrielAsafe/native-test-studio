@@ -9,10 +9,10 @@ import java.util.concurrent.*;
 
 /** Structured JDWP/JDI debugger. Never evaluates user expressions or invokes debuggee methods. */
 public class DebugController {
-    record BP(String cls, int line) {}
+    record BP(String cls, int line, boolean bySource) {}
     private final VirtualMachine vm;
     private final EventRequestManager requests;
-    private final Set<BP> breaks = new LinkedHashSet<>(), bound = new HashSet<>();
+    private final Set<BP> breaks = new LinkedHashSet<>(), bound = new HashSet<>(), hit = new HashSet<>();
     private final BlockingQueue<String> commands = new LinkedBlockingQueue<>();
     private EventSet pausedSet;
     private ThreadReference pausedThread;
@@ -33,7 +33,19 @@ public class DebugController {
         for (String p : new String[]{"java.*","javax.*","jdk.*","sun.*","com.sun.*","groovy.*","org.codehaus.groovy.*","org.apache.groovy.*","io.cucumber.*","com.kms.katalon.*","nativebridge.*"}) prep.addClassExclusionFilter(p);
         prep.setSuspendPolicy(EventRequest.SUSPEND_ALL); prep.enable();
     }
-    private static boolean matches(BP bp, ReferenceType type) { return type.name().equals(bp.cls()) || type.name().startsWith(bp.cls()+"$"); }
+    private static boolean matches(BP bp, ReferenceType type) {
+        if (!bp.bySource()) return type.name().equals(bp.cls()) || type.name().startsWith(bp.cls()+"$");
+        if (!type.isPrepared()) return false;
+        String key=bp.cls(), name=type.name(); int slash=key.lastIndexOf('/');
+        String pkg=slash<0?"":key.substring(0,slash).replace('/','.');
+        int dot=name.lastIndexOf('.'); if (!pkg.equals(dot<0?"":name.substring(0,dot))) return false;
+        try {
+            for(String path:type.sourcePaths(null)) {String normalized=path.replace('\\','/');if(normalized.equals(key)||normalized.endsWith("/"+key))return true;}
+            // Some compilers expose only SourceFile, without a package-qualified path.
+            for(String file:type.sourceNames(null)){String normalized=file.replace('\\','/');if(normalized.substring(normalized.lastIndexOf('/')+1).equals(key.substring(slash+1)))return true;}
+            return false;
+        } catch(AbsentInformationException ex) { return false; }
+    }
     private void install(BP bp, ReferenceType type) {
         if (!matches(bp,type) || !type.isPrepared()) return;
         try {
@@ -52,7 +64,7 @@ public class DebugController {
         emit("REGISTERED",bp.cls(),Integer.toString(bp.line()));
     }
     private void remove(BP bp) {
-        breaks.remove(bp); bound.remove(bp); for (BreakpointRequest r : new ArrayList<>(requests.breakpointRequests())) if(bp.equals(r.getProperty("bp"))) requests.deleteEventRequest(r);
+        breaks.remove(bp); bound.remove(bp); hit.remove(bp); for (BreakpointRequest r : new ArrayList<>(requests.breakpointRequests())) if(bp.equals(r.getProperty("bp"))) requests.deleteEventRequest(r);
         emit("REMOVED",bp.cls(),Integer.toString(bp.line()));
     }
     private void clearSteps() { requests.deleteEventRequests(new ArrayList<>(requests.stepRequests())); }
@@ -100,10 +112,10 @@ public class DebugController {
     private void events(EventSet set) throws Exception {
         LocatableEvent stop=null;String reason="step";boolean initial=false;
         for(Event event:set){
-            if(event instanceof VMDeathEvent || event instanceof VMDisconnectEvent){alive=false;for(BP bp:breaks)if(!bound.contains(bp))emit("UNBOUND",bp.cls(),Integer.toString(bp.line()));emit("ENDED");return;}
+            if(event instanceof VMDeathEvent || event instanceof VMDisconnectEvent){alive=false;for(BP bp:breaks)if(!bound.contains(bp))emit("UNBOUND",bp.cls(),Integer.toString(bp.line()));else if(!hit.contains(bp))emit("UNHIT",bp.cls(),Integer.toString(bp.line()));emit("ENDED");return;}
             if(event instanceof VMStartEvent){initial=true;}
             if(event instanceof ClassPrepareEvent e){for(BP bp:breaks)install(bp,e.referenceType());}
-            if(event instanceof BreakpointEvent e){stop=e;reason="breakpoint";}
+            if(event instanceof BreakpointEvent e){stop=e;reason="breakpoint";Object bp=e.request().getProperty("bp");if(bp instanceof BP b)hit.add(b); }
             if(event instanceof StepEvent e && stop==null){String path=source(e.location());if(path.endsWith(".groovy")||path.endsWith(".java")){stop=e;}}
         }
         if(stop!=null){pause(set,stop,reason);return;}
@@ -113,7 +125,19 @@ public class DebugController {
     private void command(String cmd) throws Exception {
         String[] parts=cmd.strip().split("\\s+");
         switch(parts[0]){
-            case "break","clear" -> {if(parts.length!=3)throw new IllegalArgumentException("break/clear classe linha"); BP bp=new BP(parts[1],Integer.parseInt(parts[2]));if(parts[0].equals("break"))add(bp);else remove(bp);}
+            case "break","clear","break-source","clear-source" -> {
+                if(parts.length!=3)throw new IllegalArgumentException("break/clear alvo linha");
+                boolean bySource=parts[0].endsWith("-source");
+                String target=bySource?new String(Base64.getDecoder().decode(parts[1]),StandardCharsets.UTF_8):parts[1];
+                int line=Integer.parseInt(parts[2]);if(line<1||target.isBlank())throw new IllegalArgumentException("Breakpoint inválido");
+                BP bp=new BP(target,line,bySource);if(parts[0].startsWith("break"))add(bp);else remove(bp);
+            }
+            case "arm" -> {
+                if(parts.length!=2||started||breaks.isEmpty()||breaks.size()!=Integer.parseInt(parts[1])) {
+                    emit("ARM_FAILED","Breakpoints não registados conforme esperado: "+breaks.size());break;
+                }
+                emit("ARMED",Integer.toString(breaks.size()));resume("cont");
+            }
             case "cont","step","next","out" -> resume(parts[0]);
             case "locals" -> locals(); case "where" -> stack();
             case "quit" -> {alive=false;vm.exit(130);}
