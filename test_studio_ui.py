@@ -56,6 +56,41 @@ class StudioPipelineTests(unittest.TestCase):
                         app.jdb('next');self.assertEqual(sent[-1],'next');app.handle_debug('RUNNING',[]);device.state='after';app.handle_debug('PAUSED',['step','repo.US3','repo/US3.groovy','5','test']);wait_capture('product-name-input')
                         hover();self.assertIn('product-name-input',app.inspect.get());self.assertNotIn('add-product-button',app.inspect.get());self.assertEqual(str(app.editor.tag_ranges('debugline')[0]),'5.0')
                 finally:
-                    if app:app.closing=True;app.proc=None;app.debugproc=None;app.destroy()
+                    if app:
+                        app.closing=True;app.proc=None;app.debugproc=None
+                        for job in app.tk.splitlist(app.tk.call('after','info')):app.after_cancel(job)
+                        app.destroy()
+
+    def test_run_configuration_survives_opening_steps_and_refresh(self):
+        from studio import Studio
+        class FakeProc:
+            def poll(self):return None
+        with tempfile.TemporaryDirectory() as tmp:
+            root=project.new_project(Path(tmp)/'project');src=root/'Include/scripts/groovy/repo/US3.groovy';src.parent.mkdir(parents=True,exist_ok=True)
+            src.write_text('package repo\nclass US3 {\n @Given("a test")\n void test() {\n   tap()\n }\n}\n')
+            feature=root/'Include/features/US3.feature';feature.write_text('Feature: Test\n  Scenario: Test\n    Given a test\n')
+            project.create_case(root,'TC18_US3',feature);tc=root/'Test Cases/TC18_US3.tc'
+            project.create_case(root,'Other',feature);other=root/'Test Cases/Other.tc'
+            app=None;commands=[]
+            with patch('studio.adb_devices',return_value=[]),patch.dict(os.environ,{'XDG_CONFIG_HOME':tmp}):
+                try:
+                    app=Studio(root);app.update();app.open_file(src);app.breakpoint(5)
+                    with self.assertRaisesRegex(StudioError,'Seleciona um Test Case'):app.run_native(True)
+                    with self.assertRaisesRegex(StudioError,'steps Cucumber'):app.run_native(True,target=src)
+                    app.run_label.set('Test Cases/TC18_US3.tc');app.pick_run_target()
+                    app.open_file(other);app.open_file(src);app.open_file(feature);app.open_file(src);app.refresh_tree();app.update()
+                    self.assertEqual(app.run_target,tc);self.assertEqual(app.run_label.get(),'Test Cases/TC18_US3.tc')
+                    def launch(cmd,**kwargs):commands.append(cmd);app.proc=FakeProc()
+                    with patch.object(app,'start_process',side_effect=launch):
+                        app.run_native(True)
+                        self.assertEqual(commands[0][commands[0].index('--target')+1],str(tc))
+                        app.handle_debug('PAUSED',['breakpoint','repo.US3','repo/US3.groovy','5','test'])
+                        self.assertEqual(app.file,src);self.assertEqual(app.run_target,tc);self.assertEqual(app.run_label.get(),'Test Cases/TC18_US3.tc')
+                    app.proc=None;app.run_picker.configure(state='readonly');app.run_label.set('Include/features/US3.feature');app.pick_run_target();app.refresh_tree();app.update();self.assertEqual(app.run_target,feature)
+                finally:
+                    if app:
+                        app.closing=True;app.proc=None;app.debugproc=None
+                        for job in app.tk.splitlist(app.tk.call('after','info')):app.after_cancel(job)
+                        app.destroy()
 
 if __name__=='__main__':unittest.main()

@@ -19,7 +19,7 @@ class Studio(tk.Tk):
     def __init__(self,root=None):
         super().__init__(); self.title('Native Test Studio · Katalon workspace'); self.geometry('1500x900'); self.minsize(1000,650)
         self.rootdir=None; self.file=None; self.original=None; self.original_text=''; self.device=None; self.img=None; self.hierarchy=None; self.photo=None; self.node=None; self.selected_node=None; self.rect=None; self.scale=1; self.offset=(0,0); self.busy=False; self.proc=None; self.debugproc=None; self.events=queue.Queue(); self.breakpoints={}; self.closing=False; self.sync_fingerprint=None; self.sync_process=None; self.debug_port=None; self.debug_attaching=False; self.debug_log_tail=''; self.sync_start_fingerprint=None; self.open_tabs=[]; self.tab_positions={}
-        self.capture_epoch=0; self.capture_tasks={}; self.next_screen=0; self.next_tree=0; self.frame_time=0; self.debug_state='idle'; self.debug_location=None; self.pause_capture_pending=False; self.active_target=None; self.hover_point=None; self.debug_ended=False; self.keyword_active=False; self.active_xpath=''; self.action_overlay=None; self.pause_frozen=False; self.pause_deadline=0; self.debug_buttons=[]; self.debug_armed=False
+        self.capture_epoch=0; self.capture_tasks={}; self.next_screen=0; self.next_tree=0; self.frame_time=0; self.debug_state='idle'; self.debug_location=None; self.pause_capture_pending=False; self.active_target=None; self.run_target=None; self.hover_point=None; self.debug_ended=False; self.keyword_active=False; self.active_xpath=''; self.action_overlay=None; self.pause_frozen=False; self.pause_deadline=0; self.debug_buttons=[]; self.debug_armed=False
         self.style=ttk.Style(self); self.style.theme_use('clam'); self.style.configure('Treeview',background='#202832',foreground=FG,fieldbackground='#202832',rowheight=24); self.style.map('Treeview',background=[('selected','#365b83')]); self.style.configure('TButton',padding=5,background='#343b45',foreground=FG); self.style.map('TButton',background=[('active','#46505e')]); self.style.configure('TFrame',background='#25282e'); self.style.configure('TLabel',background='#25282e',foreground=FG); self.style.configure('TCheckbutton',background='#25282e',foreground=FG); self.style.configure('TPanedwindow',background='#343b45'); self.style.configure('TCombobox',fieldbackground='#303640',foreground=FG); self.configure(bg='#25282e')
         self.build(); self.bind('<F5>',lambda e:self.guard(self.run_native)); self.bind('<F6>',lambda e:self.guard(lambda:self.run_native(True))); self.protocol('WM_DELETE_WINDOW',self.close); self.after(80,self.poll); self.after(250,self.auto_refresh); self.after(5000,self.auto_sync_tick); self.after(350,lambda:self.list_devices() if not self.busy and not self.proc else None)
         if root: self.open_project(Path(root))
@@ -32,15 +32,15 @@ class Studio(tk.Tk):
         file=tk.Menu(menu,tearoff=False); menu.add_cascade(label='Projeto',menu=file)
         for name,fn in [('Novo projeto vazio',lambda:self.new(False)),('Novo a partir de template',lambda:self.new(True)),('Clonar projeto existente',lambda:self.new(True,True)),('Abrir projeto',self.choose_project),('Guardar',self.save),('Configurar React / avisos…',self.configure_sync),('Gerar aliases do repositório',self.generate_aliases),('Atualizar árvore',self.refresh_tree)]: file.add_command(label=name,command=lambda f=fn:self.guard(f))
         run=tk.Menu(menu,tearoff=False); menu.add_cascade(label='Run',menu=run)
-        for name,fn in [('Run selecionado (F5)',self.run_native),('Debug selecionado (F6)',lambda:self.run_native(True)),('Continuar (F9)',lambda:self.jdb('cont')),('Step into (F7)',lambda:self.jdb('step')),('Step over (F8)',lambda:self.jdb('next')),('Step out (Shift+F8)',lambda:self.jdb('out')),('Variáveis locais',lambda:self.jdb('locals')),('Stack trace',lambda:self.jdb('where')),('Stop',self.stop_process),('Executar comando externo…',self.run_external)]: run.add_command(label=name,command=lambda f=fn:self.guard(f))
+        for name,fn in [('Run configuração (F5)',self.run_native),('Debug configuração (F6)',lambda:self.run_native(True)),('Continuar (F9)',lambda:self.jdb('cont')),('Step into (F7)',lambda:self.jdb('step')),('Step over (F8)',lambda:self.jdb('next')),('Step out (Shift+F8)',lambda:self.jdb('out')),('Variáveis locais',lambda:self.jdb('locals')),('Stack trace',lambda:self.jdb('where')),('Stop',self.stop_process),('Executar comando externo…',self.run_external)]: run.add_command(label=name,command=lambda f=fn:self.guard(f))
         edit=tk.Menu(menu,tearoff=False);menu.add_cascade(label='Edit',menu=edit);edit.add_command(label='Procurar (Ctrl+F)',command=self.find_text);edit.add_command(label='Ir para linha (Ctrl+G)',command=self.goto)
-        bar=ttk.Frame(self); bar.pack(fill='x'); self.run_label=tk.StringVar(value='Seleciona um teste'); ttk.Label(bar,textvariable=self.run_label).pack(side='left',padx=10)
+        bar=ttk.Frame(self); bar.pack(fill='x'); self.run_label=tk.StringVar(value=''); ttk.Label(bar,text='Configuração Run/Debug:').pack(side='left',padx=(10,4)); self.run_picker=ttk.Combobox(bar,textvariable=self.run_label,state='readonly',width=48); self.run_picker.pack(side='left',padx=4,fill='x',expand=True); self.run_picker.bind('<<ComboboxSelected>>',lambda e:self.guard(self.pick_run_target))
         for name,fn in [('▶ Run',self.run_native),('Debug',lambda:self.run_native(True)),('■ Stop',self.stop_process)]:self.button(bar,name,fn,side='right')
         self.status=tk.StringVar(value='Abre ou cria um projeto Katalon.'); ttk.Label(self,textvariable=self.status,anchor='w').pack(side='bottom',fill='x')
         outer=ttk.Panedwindow(self,orient='vertical'); outer.pack(fill='both',expand=True)
         main=ttk.Panedwindow(outer,orient='horizontal'); outer.add(main,weight=5)
         left=ttk.Frame(main,width=270); main.add(left,weight=1); ttk.Label(left,text='PROJETO NATIVO').pack(anchor='w',padx=5,pady=4)
-        self.tree=ttk.Treeview(left,show='tree'); sb=ttk.Scrollbar(left,orient='vertical',command=self.tree.yview); self.tree.configure(yscrollcommand=sb.set); sb.pack(side='right',fill='y'); self.tree.pack(fill='both',expand=True); self.tree.bind('<<TreeviewOpen>>',self.expand); self.tree.bind('<Double-1>',lambda e:self.guard(self.open_selected)); self.tree.bind('<<TreeviewSelect>>',self.tree_selected); self.paths={}
+        self.tree=ttk.Treeview(left,show='tree'); sb=ttk.Scrollbar(left,orient='vertical',command=self.tree.yview); self.tree.configure(yscrollcommand=sb.set); sb.pack(side='right',fill='y'); self.tree.pack(fill='both',expand=True); self.tree.bind('<<TreeviewOpen>>',self.expand); self.tree.bind('<Double-1>',lambda e:self.guard(self.open_selected)); self.tree.bind('<ButtonRelease-1>',self.tree_selected); self.tree.bind('<KeyRelease-Up>',self.tree_selected); self.tree.bind('<KeyRelease-Down>',self.tree_selected); self.paths={}
         self.tree.bind('<Button-3>',self.run_context)
         middle=ttk.Frame(main,width=700); main.add(middle,weight=4); self.filelabel=tk.StringVar(value='Nenhum ficheiro aberto'); self.tabbar=ttk.Frame(middle);self.tabbar.pack(fill='x');ttk.Label(middle,textvariable=self.filelabel).pack(anchor='w',padx=4,pady=2)
         ed=ttk.Frame(middle); ed.pack(fill='both',expand=True); self.lines=tk.Canvas(ed,width=58,background='#222b36',highlightthickness=0); self.lines.pack(side='left',fill='y'); self.lines.bind('<Button-1>',lambda e:self.guard(lambda:self.breakpoint(int(self.editor.index('@0,'+str(e.y)).split('.')[0]))))
@@ -99,7 +99,7 @@ class Studio(tk.Tk):
         p.descriptor(path)
         if self.proc or self.sync_process:raise StudioError('Termina a execução/sincronização antes de trocar de projeto.')
         if not self.ask_save():return
-        self.rootdir=path.resolve(); self.breakpoints={}
+        self.rootdir=path.resolve(); self.breakpoints={}; self.run_target=None; self.run_label.set('')
         try:self.breakpoints=load_breakpoints(self.rootdir)
         except (OSError,ValueError,TypeError,KeyError) as e:self.log('[Debug] Não foi possível carregar breakpoints: '+str(e)+'\n')
         self.log(f'[Debug] {len(self.breakpoints)} breakpoints locais carregados.\n'); self.package.set('');self.alias_value.set('');self.open_tabs=[];self.tab_positions={};self.render_tabs(); self.file=None; self.original=None; self.original_text=''; self.editor.delete('1.0','end'); self.editor.edit_reset(); self.filelabel.set('Nenhum ficheiro aberto'); self.title('Native Test Studio · '+str(self.rootdir)); self.refresh_tree(); self.status.set(str(self.rootdir)); self.sync_fingerprint=None; self.after(100,lambda:self.guard(self.maybe_setup_sync))
@@ -123,6 +123,7 @@ class Studio(tk.Tk):
             if item:self.tree.focus(item);self.expand();self.tree.item(item,open=True)
         item=next((i for i,v in self.paths.items() if v==selected),None)
         if item:self.tree.focus(item);self.tree.selection_set(item);self.tree.see(item)
+        self.refresh_run_targets()
     def populate(self,item,path):
         for child in sorted(path.iterdir(),key=lambda x:(not x.is_dir(),x.name.lower())):
             if child.name in ('.git','.cache','__pycache__','.native-studio.json') or child.is_symlink():continue
@@ -283,7 +284,7 @@ class Studio(tk.Tk):
                             try:self.sync_fingerprint=sync.fingerprint(self.rootdir,sync.load_config(self.rootdir))
                             except OSError:self.sync_fingerprint=None
                     if self.proc is ev[1]:
-                        self.proc=None;self.debug_port=None;self.debug_attaching=False;self.debug_state='idle';self.update_debug_buttons();self.pause_capture_pending=False;self.debug_location=None;self.active_target=None;self.keyword_active=False;self.active_xpath='';self.devices.configure(state='readonly')
+                        self.proc=None;self.debug_port=None;self.debug_attaching=False;self.debug_state='idle';self.update_debug_buttons();self.pause_capture_pending=False;self.debug_location=None;self.active_target=None;self.keyword_active=False;self.active_xpath='';self.devices.configure(state='readonly');self.run_picker.configure(state='readonly');self.refresh_run_targets()
                         self.debug_status.set('Terminado' if ev[2]==0 else 'Falhou / interrompido');self.mark_debug_line();self.editor.configure(state='normal');self.invalidate_capture();self.request_capture('tree')
                         if self.debugproc and self.debugproc.poll() is None:
                             try:os.killpg(self.debugproc.pid,signal.SIGTERM)
@@ -517,8 +518,34 @@ class Studio(tk.Tk):
         try:self.maybe_sync()
         except Exception as e:self.log('[Sync] '+str(e)+'\n')
         self.after(5000,self.auto_sync_tick)
+    def refresh_run_targets(self):
+        if not self.rootdir:return
+        from execution import run_configurations
+        choices=run_configurations(self.rootdir)
+        if self.run_target and self.run_target.is_file() and self.run_target not in choices:
+            choices.append(self.run_target)
+        elif self.run_target and not self.run_target.is_file():
+            self.run_target=None
+        self.run_picker['values']=[v.relative_to(self.rootdir).as_posix() for v in choices]
+        self.run_label.set(self.run_target.relative_to(self.rootdir).as_posix() if self.run_target else '')
+    def set_run_target(self,path):
+        from execution import artifact, is_cucumber_steps
+        kind,path=artifact(self.require_project(),path)
+        if kind=='groovy' and is_cucumber_steps(path):
+            raise StudioError('Este Groovy contém steps Cucumber. Seleciona o Test Case (.tc) ou a Feature (.feature) na configuração Run/Debug.')
+        self.run_target=path; self.refresh_run_targets()
+        return kind,path
+    def pick_run_target(self):
+        if self.proc:return
+        self.set_run_target(self.rootdir/self.run_label.get())
     def tree_selected(self,e=None):
-        path=self.active_target or self.paths.get(self.tree.focus());self.run_label.set(path.name if path else 'Seleciona um teste')
+        # Only selecting a native test in the project tree changes configuration.
+        # Opening a source/feature in an editor tab must not change the launch target.
+        if self.proc:return
+        path=self.paths.get(self.tree.focus())
+        if path and path.is_file() and path.suffix in ('.tc','.ts'):
+            try:self.set_run_target(path)
+            except StudioError as exc:self.status.set(str(exc))
     def new_folder(self,folder):
         name=simpledialog.askstring('Nova pasta','Nome:',parent=self)
         if name:p.inside(self.require_project(),folder/p.namepath(name)).mkdir(parents=False,exist_ok=False);self.refresh_tree()
@@ -540,18 +567,28 @@ class Studio(tk.Tk):
             if path.suffix=='.rs' and path.is_relative_to(self.rootdir/'Object Repository'):menu.add_command(label='Copy Groovy alias',command=lambda:self.guard(lambda:self.copy_repository_alias(path)))
             menu.add_command(label='Open',command=lambda:self.guard(self.open_selected))
             if path.suffix in ('.tc','.ts','.groovy','.feature'):
-                menu.add_command(label='Run',command=lambda:self.guard(self.run_native));menu.add_command(label='Debug',command=lambda:self.guard(lambda:self.run_native(True)));menu.add_command(label='Run com fontes explícitas…',command=lambda:self.guard(lambda:self.run_native(select_sources=True)))
+                from execution import is_cucumber_steps
+                if path.suffix=='.groovy' and is_cucumber_steps(path):
+                    menu.add_command(label='Debug configuração (.tc / .feature)',command=lambda:self.guard(lambda:self.run_native(True)))
+                else:
+                    menu.add_command(label='Run',command=lambda:self.guard(lambda:self.run_native(target=path)));menu.add_command(label='Debug',command=lambda:self.guard(lambda:self.run_native(True,target=path)));menu.add_command(label='Run com fontes explícitas…',command=lambda:self.guard(lambda:self.run_native(select_sources=True,target=path)))
             menu.add_command(label='Copy relative path',command=lambda:self.copy(path.relative_to(self.rootdir).as_posix()))
         menu.tk_popup(event.x_root,event.y_root)
-    def run_native(self,debug=False,select_sources=False):
-        from execution import artifact
+    def run_native(self,debug=False,select_sources=False,target=None):
         root=self.require_project()
         if self.busy or self.sync_process: raise StudioError('Espera pela operação Android/sincronização atual.')
         if self.proc and self.proc.poll() is None: raise StudioError('Já existe uma execução.')
         self.save()
-        selected=self.paths.get(self.tree.focus())
-        path=selected if selected and selected.is_file() and selected.suffix in ('.tc','.ts','.feature','.groovy') else self.file
-        kind,path=artifact(root,path)
+        if debug and not self.breakpoints:
+            raise StudioError('Sem breakpoints neste projeto. Abre o Groovy dos steps e clica na margem de uma linha executável.')
+        # Explicit context target, or the independent Run/Debug configuration.
+        # Never use the current editor tab as an implicit entry point.
+        if target is None:target=self.run_target
+        if target is None:
+            selected=self.paths.get(self.tree.focus())
+            if selected and selected.suffix in ('.tc','.ts') and selected.is_file():target=selected
+        if target is None:raise StudioError('Seleciona um Test Case ou Feature na configuração Run/Debug, ou usa Run/Debug no menu de contexto do ficheiro executável.')
+        kind,path=self.set_run_target(target)
         serial=self.serial.get().strip()
         cmd=[sys.executable,str(Path(__file__).with_name('runner.py')),'--project',str(root),'--target',str(path)]
         if serial: cmd+=['--serial',serial]
@@ -560,16 +597,14 @@ class Studio(tk.Tk):
             if not sources:return
             for source in sources: cmd+=['--source',str(source)]
         if debug:
-            if not self.breakpoints:
-                raise StudioError('Sem breakpoints neste projeto. Abre o Groovy dos steps, clica na margem de uma linha executável e volta a selecionar o Test Case.')
             self.debug_armed=False
             if not shutil.which('java'):raise StudioError('Instala um JDK com o módulo jdk.jdi.')
             import socket
             with socket.socket() as sock:sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
             self.debug_port=port;self.debug_attaching=False;self.debug_ended=False;cmd+=['--debug','--port',str(port)]
         self.active_target=path;self.debug_state='starting' if debug else 'running';self.update_debug_buttons();self.debug_status.set('A compilar…');self.debug_location=None;self.mark_debug_line();self.clear_debug_panels()
-        self.log(f'\n[Native MVP 0.5.1 · {kind} · {path.relative_to(root)}]\n')
-        self.keyword_active=False;self.active_xpath='';self.mobile_action_label.set('');self.start_process(cmd,cwd=root);self.editor.configure(state='disabled');self.devices.configure(state='disabled');self.invalidate_capture()
+        self.log(f'\n[Native MVP 0.5.2 · {kind} · {path.relative_to(root)}]\n')
+        self.keyword_active=False;self.active_xpath='';self.mobile_action_label.set('');self.start_process(cmd,cwd=root);self.editor.configure(state='disabled');self.devices.configure(state='disabled');self.run_picker.configure(state='disabled');self.invalidate_capture()
     def run_external(self):
         root=self.require_project();
         if not self.ask_save():return
@@ -647,9 +682,8 @@ class Studio(tk.Tk):
             path=source_file(self.rootdir,cls,src)
             self.debug_location=(path,line) if path else None
             if path and not self.dirty():
-                selected=self.tree.focus();label=self.run_label.get();self.open_file(path)
+                selected=self.tree.focus();self.open_file(path)
                 if selected and self.tree.exists(selected):self.tree.focus(selected);self.tree.selection_set(selected)
-                self.run_label.set(label)
             elif not path:self.log('[Debug] Fonte não encontrada ou ambígua: '+src+'\n')
             self.mark_debug_line()
         elif kind=='LOCALS':self.panel(self.variables,fields[0])

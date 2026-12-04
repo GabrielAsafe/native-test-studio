@@ -1,4 +1,4 @@
-# Native Test Studio — v0.5.1 MVP
+# Native Test Studio — v0.5.2 MVP
 
 Editor Python/Tkinter inspirado no IntelliJ. Trabalha diretamente nos ficheiros do projeto Katalon, mantendo a execução Android independente (Groovy JVM + Cucumber + ADB/XPath). Não requer KRE. As APIs ainda não suportadas não simulam sucessos. Esta versão não é uma substituição integral do runtime Katalon.
 
@@ -7,8 +7,8 @@ Editor Python/Tkinter inspirado no IntelliJ. Trabalha diretamente nos ficheiros 
 ```bash
 sudo dnf install android-tools python3 python3-pip python3-tkinter java-devel maven nodejs unzip
 cd ~/Downloads
-unzip -o katalon_native_studio_v051.zip -d native-v051
-cd native-v051/katalon_native_studio
+unzip -o katalon_native_studio_v052.zip -d native-v052
+cd native-v052/katalon_native_studio
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
@@ -21,7 +21,7 @@ A sincronização React utiliza o TypeScript instalado nas dependências do proj
 
 - Projeto: abrir, novo, clonar, guardar, configurar React e gerar aliases sem React.
 - Árvore: clique direito numa pasta → New → Directory, File, Groovy File, Gherkin Feature, Test Case ou Test Suite (consoante a pasta). Duplo clique num ficheiro abre o próprio ficheiro; `.tc` abre o XML, `Scripts/.../Script*.groovy` abre o código. Criar um Test Case gera o `.tc` e o script associado. Separadores permitem voltar a ficheiros abertos; há confirmação de gravação ao trocar de ficheiro com alterações.
-- Toolbar: Run, Debug e Stop, sem comandos duplicados de projeto. F5 Run, F6 Debug. Ctrl+S guardar, Ctrl+F procurar, Ctrl+G linha. O runner verifica o alvo, estrutura necessária e compilação antes de executar; não é necessário um botão de validação. O inspector apresenta correspondências XPath na última captura automaticamente.
+- Toolbar: seletor Configuração Run/Debug com caminho relativo completo do Test Case, Suite ou Feature, Run, Debug e Stop, sem comandos duplicados de projeto. F5 Run, F6 Debug. Ctrl+S guardar, Ctrl+F procurar, Ctrl+G linha. O runner verifica o alvo, estrutura necessária e compilação antes de executar; não é necessário um botão de validação. O inspector apresenta correspondências XPath na última captura automaticamente.
 - Debug: clicar na margem do Groovy adiciona um breakpoint. Debug do Test Case inicia uma JVM local com JDWP e liga automaticamente o novo controlador JDI (`runtime/debug/DebugController.java`). Não é necessário iniciar JDB. O controlador regista breakpoints antes de retomar a JVM e emite eventos estruturados ao editor. Quando para, o editor navega para o ficheiro Groovy e marca a linha atual. Os separadores Variables e Frames mostram variáveis locais/campos acessíveis e pilha. Objetos são identificados por tipo e referência, sem executar `toString()` do teste. O mapeamento usa o package e os metadados SourceFile da JVM, incluindo classes/closures geradas, em vez de inferir o nome pela primeira declaração class. Os breakpoints são guardados por projeto em ~/.config/native-test-studio/breakpoints (ou XDG_CONFIG_HOME). Debug sem breakpoints não arranca. A JVM só é retomada após confirmar o número de registos. Breakpoints guardam números de linha; revê-os após alterar o código. Breakpoints sem bytecode são avisados quando não ligados; uma linha ligada pode não ser atingida. O código fica em modo leitura durante a execução para manter a correspondência entre fonte e bytecode.
 - Android Inspector: captura e hierarquia UIAutomator, hover com tooltip do testID/resource-id, seleção, cópia XPath, alias e criação `.rs`. Durante Run/Debug usa o mesmo dispositivo do runtime e atualiza o ecrã automaticamente. Durante um breakpoint, tenta capturar imagem e hierarquia coerentes e fixa essa captura para inspeção. Capturar permite atualizar manualmente; Resume/Step reativam a captura. Imagem e hierarquia são obtidas por ADB, não por streaming de vídeo.
 
@@ -29,7 +29,7 @@ A sincronização React utiliza o TypeScript instalado nas dependências do proj
 
 1. Liga o telefone por USB com depuração USB autorizada (`adb devices`). Um único dispositivo é ligado automaticamente; com vários, seleciona o dispositivo na lista. O runtime comunica à UI o dispositivo efetivo para evitar inspecionar outro telefone.
 2. Abre `Include/scripts/groovy/repo/US3.groovy` e coloca um breakpoint na margem de uma linha executável, por exemplo `tap('add-product-button')`. Guarda. Não é necessário executar diretamente a classe de steps.
-3. Clique direito em `Test Cases/TC18_US3.tc` → Debug (ou seleciona-o e pressiona F6). O runner compila os Groovy partilhados e o script do Test Case; o Cucumber chama os steps normalmente. O debugger liga à JVM antes de ela executar o script, regista os breakpoints e continua automaticamente.
+3. Escolhe `Test Cases/TC18_US3.tc` no seletor Configuração Run/Debug e pressiona F6 (ou clique direito no `.tc` → Debug). A configuração fica independente do separador aberto: podes voltar ao Groovy e pressionar F6 sem perder o alvo. A seleção de um `.tc`/`.ts` na árvore com rato ou teclado também escolhe essa configuração; abrir outros ficheiros não muda o alvo. Para um Groovy autónomo, usa Run/Debug no menu de contexto. Classes de steps reconhecidas pelas anotações Cucumber não podem ser selecionadas como scripts autónomos. O runner compila os Groovy partilhados e o script do Test Case; o Cucumber chama os steps normalmente. O debugger liga à JVM antes de ela executar o script, regista os breakpoints e continua automaticamente.
 4. Quando a JVM atingir um breakpoint, o ficheiro original é aberto, a linha atual fica azul e a barra indica `Pausado`. A linha marcada representa a próxima instrução/posição de bytecode, não uma ação já executada. A captura continua a ser atualizada até obter a imagem/hierarquia do estado pausado.
 5. Passa o rato sobre o ecrã Android: o contorno verde e o tooltip mostram o `resource-id` real (normalmente o testID React Native no Android). Clica para fixar os atributos, XPath e alias do elemento. O inspector não envia taps manuais durante Run/Debug, mesmo se o modo de controlo estava ativo. O telefone físico continua independente da JVM; evita interagir com ele enquanto depuras para não modificar o estado esperado.
 6. F8 (Step Over) executa a linha/chamada e para na próxima linha disponível no código do utilizador. F7 (Step Into) entra numa função do utilizador. Shift+F8 (Step Out) sai do método. F9 (Resume) continua até ao próximo breakpoint ou fim. Step/Resume espera por uma captura com hierarquia coerente (até 8 segundos). Se não estabilizar, podes continuar ou pedir Capturar. Os botões de debug ficam desativados enquanto a JVM corre. Os separadores Variables e Frames são preenchidos automaticamente a cada pausa. Stop termina a sessão.

@@ -43,6 +43,24 @@ def artifact(root, path):
     raise StudioError('Seleciona .tc, .ts, .groovy ou .feature.')
 
 
+def is_cucumber_steps(path):
+    """Recognize common Cucumber annotations; standalone scripts remain available explicitly."""
+    path=Path(path)
+    if path.suffix!='.groovy':return False
+    try:text=path.read_text(encoding='utf-8-sig')
+    except (OSError,UnicodeError):return False
+    text=re.sub(r'/\*.*?\*/|(?m:^\s*//[^\n]*)','',text,flags=re.S)
+    return bool(re.search(r'@(?:[\w]+\.)*(?:Given|When|Then|And|But|Before|After|BeforeStep|AfterStep)\s*(?:\(|\b)',text))
+
+
+def run_configurations(root):
+    root=Path(root).resolve()
+    choices=[]
+    for folder,suffix in [('Test Cases','.tc'),('Test Suites','.ts'),('Include/features','.feature')]:
+        choices.extend(x for x in sorted((root/folder).rglob('*'+suffix)) if x.is_file() and x.resolve().is_relative_to(root))
+    return choices
+
+
 def associated_cases(root, feature):
     root = Path(root).resolve()
     name = p.inside(root, feature).relative_to(root).as_posix()
