@@ -88,6 +88,7 @@ def compile_sources(java,cp,classes,sources,root):
 def run(args):
     root=Path(args.project).expanduser().resolve(); p.descriptor(root)
     kind,path=artifact(root,Path(args.target).expanduser()); targets=suite_cases(root,path) if kind=='suite' else [path]
+    print(f'[Mode] {"DEBUG (JDWP ativo)" if args.debug else "RUN (sem debugger)"}',flush=True)
     if args.debug and len(targets)!=1: raise StudioError('Debug suporta um único Test Case/feature/script por execução.')
     if args.debug and not 1024<=args.port<=65535: raise StudioError('Porta JDWP inválida')
     if any((root/'Test Listeners').rglob('*.groovy')): raise StudioError('Test Listeners existentes não suportados no MVP; não serão ignorados.')
@@ -146,7 +147,7 @@ def run(args):
     except (StudioError,OSError,ValueError) as e:
         error=str(e); print('[FAIL] '+error,flush=True)
     finally:
-        p.atomic(report/'summary.json',json.dumps({'engine':'Native Test Studio 0.5.2 MVP','target':path.relative_to(root).as_posix(),'status':final,'error':error,'results':results,'seconds':round(time.monotonic()-started,2)},ensure_ascii=False,indent=2)+'\n')
+        p.atomic(report/'summary.json',json.dumps({'engine':'Native Test Studio 0.5.3 MVP','mode':'DEBUG' if args.debug else 'RUN','target':path.relative_to(root).as_posix(),'status':final,'error':error,'results':results,'seconds':round(time.monotonic()-started,2)},ensure_ascii=False,indent=2)+'\n')
         print(f'[{final}] Report: {report}',flush=True)
     return 0 if final=='PASS' else 130 if final=='ABORTED' else 1
 

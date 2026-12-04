@@ -93,4 +93,36 @@ class StudioPipelineTests(unittest.TestCase):
                         for job in app.tk.splitlist(app.tk.call('after','info')):app.after_cancel(job)
                         app.destroy()
 
+    def test_actual_launch_buttons_and_keyboard_distinguish_mode(self):
+        from studio import Studio
+        class FakeProc:
+            def poll(self):return None
+        with tempfile.TemporaryDirectory() as tmp:
+            root=project.new_project(Path(tmp)/'project')
+            src=root/'Include/scripts/groovy/repo/US3.groovy';src.parent.mkdir(parents=True,exist_ok=True)
+            src.write_text('package repo\nclass US3 {\n void test() {\n   tap()\n }\n}\n')
+            feature=root/'Include/features/US3.feature';feature.write_text('Feature: Test\n  Scenario: Test\n    Given a test\n')
+            project.create_case(root,'TC18_US3',feature);tc=root/'Test Cases/TC18_US3.tc'
+            commands=[];app=None
+            with patch('studio.adb_devices',return_value=[]),patch.dict(os.environ,{'XDG_CONFIG_HOME':tmp}):
+                try:
+                    app=Studio(root);app.update();app.open_file(src);app.breakpoint(4);app.set_run_target(tc)
+                    def launch(cmd,**kwargs):commands.append(cmd);app.proc=FakeProc()
+                    def finish():
+                        app.events.put(('exit',app.proc,0));app.poll();app.update()
+                    with patch.object(app,'start_process',side_effect=launch):
+                        app.launch_run_button.invoke()
+                        self.assertNotIn('--debug',commands[-1]);self.assertIn('RUN · case',app.console.get('1.0','end'));self.assertIn('breakpoint(s) serão ignorados',app.console.get('1.0','end'));finish()
+                        app.launch_debug_button.invoke()
+                        self.assertIn('--debug',commands[-1]);self.assertIn('DEBUG · case',app.console.get('1.0','end'));self.assertEqual(commands[-1][commands[-1].index('--target')+1],str(tc));finish()
+                        app.editor.focus_force();app.update();app.editor.event_generate('<F6>');app.update()
+                        self.assertEqual(len(commands),3);self.assertIn('--debug',commands[-1]);finish()
+                        app.editor.focus_force();app.update();app.editor.event_generate('<F5>');app.update()
+                        self.assertEqual(len(commands),4);self.assertNotIn('--debug',commands[-1]);finish()
+                finally:
+                    if app:
+                        app.closing=True;app.proc=None;app.debugproc=None
+                        for job in app.tk.splitlist(app.tk.call('after','info')):app.after_cancel(job)
+                        app.destroy()
+
 if __name__=='__main__':unittest.main()

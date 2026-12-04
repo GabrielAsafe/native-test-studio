@@ -21,8 +21,11 @@ class Studio(tk.Tk):
         self.rootdir=None; self.file=None; self.original=None; self.original_text=''; self.device=None; self.img=None; self.hierarchy=None; self.photo=None; self.node=None; self.selected_node=None; self.rect=None; self.scale=1; self.offset=(0,0); self.busy=False; self.proc=None; self.debugproc=None; self.events=queue.Queue(); self.breakpoints={}; self.closing=False; self.sync_fingerprint=None; self.sync_process=None; self.debug_port=None; self.debug_attaching=False; self.debug_log_tail=''; self.sync_start_fingerprint=None; self.open_tabs=[]; self.tab_positions={}
         self.capture_epoch=0; self.capture_tasks={}; self.next_screen=0; self.next_tree=0; self.frame_time=0; self.debug_state='idle'; self.debug_location=None; self.pause_capture_pending=False; self.active_target=None; self.run_target=None; self.hover_point=None; self.debug_ended=False; self.keyword_active=False; self.active_xpath=''; self.action_overlay=None; self.pause_frozen=False; self.pause_deadline=0; self.debug_buttons=[]; self.debug_armed=False
         self.style=ttk.Style(self); self.style.theme_use('clam'); self.style.configure('Treeview',background='#202832',foreground=FG,fieldbackground='#202832',rowheight=24); self.style.map('Treeview',background=[('selected','#365b83')]); self.style.configure('TButton',padding=5,background='#343b45',foreground=FG); self.style.map('TButton',background=[('active','#46505e')]); self.style.configure('TFrame',background='#25282e'); self.style.configure('TLabel',background='#25282e',foreground=FG); self.style.configure('TCheckbutton',background='#25282e',foreground=FG); self.style.configure('TPanedwindow',background='#343b45'); self.style.configure('TCombobox',fieldbackground='#303640',foreground=FG); self.configure(bg='#25282e')
-        self.build(); self.bind('<F5>',lambda e:self.guard(self.run_native)); self.bind('<F6>',lambda e:self.guard(lambda:self.run_native(True))); self.protocol('WM_DELETE_WINDOW',self.close); self.after(80,self.poll); self.after(250,self.auto_refresh); self.after(5000,self.auto_sync_tick); self.after(350,lambda:self.list_devices() if not self.busy and not self.proc else None)
+        self.build(); self.bind('<F5>',lambda e:self.launch_shortcut(False)); self.bind('<F6>',lambda e:self.launch_shortcut(True)); self.protocol('WM_DELETE_WINDOW',self.close); self.after(80,self.poll); self.after(250,self.auto_refresh); self.after(5000,self.auto_sync_tick); self.after(350,lambda:self.list_devices() if not self.busy and not self.proc else None)
         if root: self.open_project(Path(root))
+    def launch_shortcut(self,debug):
+        self.guard(lambda:self.run_native(debug=debug))
+        return 'break'
     def guard(self,fn):
         try: return fn()
         except Exception as e: self.log('ERRO: '+str(e)+'\n'); messagebox.showerror('Native Test Studio',str(e),parent=self)
@@ -35,7 +38,10 @@ class Studio(tk.Tk):
         for name,fn in [('Run configuração (F5)',self.run_native),('Debug configuração (F6)',lambda:self.run_native(True)),('Continuar (F9)',lambda:self.jdb('cont')),('Step into (F7)',lambda:self.jdb('step')),('Step over (F8)',lambda:self.jdb('next')),('Step out (Shift+F8)',lambda:self.jdb('out')),('Variáveis locais',lambda:self.jdb('locals')),('Stack trace',lambda:self.jdb('where')),('Stop',self.stop_process),('Executar comando externo…',self.run_external)]: run.add_command(label=name,command=lambda f=fn:self.guard(f))
         edit=tk.Menu(menu,tearoff=False);menu.add_cascade(label='Edit',menu=edit);edit.add_command(label='Procurar (Ctrl+F)',command=self.find_text);edit.add_command(label='Ir para linha (Ctrl+G)',command=self.goto)
         bar=ttk.Frame(self); bar.pack(fill='x'); self.run_label=tk.StringVar(value=''); ttk.Label(bar,text='Configuração Run/Debug:').pack(side='left',padx=(10,4)); self.run_picker=ttk.Combobox(bar,textvariable=self.run_label,state='readonly',width=48); self.run_picker.pack(side='left',padx=4,fill='x',expand=True); self.run_picker.bind('<<ComboboxSelected>>',lambda e:self.guard(self.pick_run_target))
-        for name,fn in [('▶ Run',self.run_native),('Debug',lambda:self.run_native(True)),('■ Stop',self.stop_process)]:self.button(bar,name,fn,side='right')
+        self.stop_button=ttk.Button(bar,text='■ Stop',command=lambda:self.guard(self.stop_process));self.stop_button.pack(side='right',padx=2,pady=2)
+        self.launch_debug_button=ttk.Button(bar,text='Debug (F6)',command=lambda:self.guard(lambda:self.run_native(debug=True)));self.launch_debug_button.pack(side='right',padx=2,pady=2)
+        self.launch_run_button=ttk.Button(bar,text='▶ Run (F5)',command=lambda:self.guard(lambda:self.run_native(debug=False)));self.launch_run_button.pack(side='right',padx=2,pady=2)
+        self.launch_mode=tk.StringVar(value='Sem execução');ttk.Label(bar,textvariable=self.launch_mode).pack(side='right',padx=6)
         self.status=tk.StringVar(value='Abre ou cria um projeto Katalon.'); ttk.Label(self,textvariable=self.status,anchor='w').pack(side='bottom',fill='x')
         outer=ttk.Panedwindow(self,orient='vertical'); outer.pack(fill='both',expand=True)
         main=ttk.Panedwindow(outer,orient='horizontal'); outer.add(main,weight=5)
@@ -284,7 +290,7 @@ class Studio(tk.Tk):
                             try:self.sync_fingerprint=sync.fingerprint(self.rootdir,sync.load_config(self.rootdir))
                             except OSError:self.sync_fingerprint=None
                     if self.proc is ev[1]:
-                        self.proc=None;self.debug_port=None;self.debug_attaching=False;self.debug_state='idle';self.update_debug_buttons();self.pause_capture_pending=False;self.debug_location=None;self.active_target=None;self.keyword_active=False;self.active_xpath='';self.devices.configure(state='readonly');self.run_picker.configure(state='readonly');self.refresh_run_targets()
+                        self.proc=None;self.debug_port=None;self.debug_attaching=False;self.debug_state='idle';self.update_debug_buttons();self.pause_capture_pending=False;self.debug_location=None;self.active_target=None;self.keyword_active=False;self.active_xpath='';self.devices.configure(state='readonly');self.run_picker.configure(state='readonly');self.launch_run_button.configure(state='normal');self.launch_debug_button.configure(state='normal');self.launch_mode.set('Sem execução');self.refresh_run_targets()
                         self.debug_status.set('Terminado' if ev[2]==0 else 'Falhou / interrompido');self.mark_debug_line();self.editor.configure(state='normal');self.invalidate_capture();self.request_capture('tree')
                         if self.debugproc and self.debugproc.poll() is None:
                             try:os.killpg(self.debugproc.pid,signal.SIGTERM)
@@ -602,9 +608,14 @@ class Studio(tk.Tk):
             import socket
             with socket.socket() as sock:sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
             self.debug_port=port;self.debug_attaching=False;self.debug_ended=False;cmd+=['--debug','--port',str(port)]
-        self.active_target=path;self.debug_state='starting' if debug else 'running';self.update_debug_buttons();self.debug_status.set('A compilar…');self.debug_location=None;self.mark_debug_line();self.clear_debug_panels()
-        self.log(f'\n[Native MVP 0.5.2 · {kind} · {path.relative_to(root)}]\n')
-        self.keyword_active=False;self.active_xpath='';self.mobile_action_label.set('');self.start_process(cmd,cwd=root);self.editor.configure(state='disabled');self.devices.configure(state='disabled');self.run_picker.configure(state='disabled');self.invalidate_capture()
+        else:
+            self.debug_port=None;self.debug_attaching=False
+        mode='DEBUG' if debug else 'RUN'
+        self.active_target=path;self.debug_state='starting' if debug else 'running';self.update_debug_buttons();self.launch_mode.set(mode+' · ativo');self.debug_status.set(mode+' · A compilar…');self.debug_location=None;self.mark_debug_line();self.clear_debug_panels()
+        self.log(f'\n[Native MVP 0.5.3 · {mode} · {kind} · {path.relative_to(root)}]\n')
+        if debug:self.log(f'[DEBUG] {len(self.breakpoints)} breakpoint(s) locais; JDWP ativado na porta {self.debug_port}.\n')
+        elif self.breakpoints:self.log(f'[RUN] {len(self.breakpoints)} breakpoint(s) serão ignorados. Para parar no código, usa Debug (F6).\n')
+        self.keyword_active=False;self.active_xpath='';self.mobile_action_label.set('');self.start_process(cmd,cwd=root);self.editor.configure(state='disabled');self.devices.configure(state='disabled');self.run_picker.configure(state='disabled');self.launch_run_button.configure(state='disabled');self.launch_debug_button.configure(state='disabled');self.invalidate_capture()
     def run_external(self):
         root=self.require_project();
         if not self.ask_save():return
@@ -675,7 +686,7 @@ class Studio(tk.Tk):
         elif kind=='REGISTERED':self.log(f'[Debug] Breakpoint registado: {fields[0]}:{fields[1]}\n')
         elif kind=='REMOVED':self.log(f'[Debug] Breakpoint removido: {fields[0]}:{fields[1]}\n')
         elif kind=='RUNNING':
-            self.debug_state='running';self.update_debug_buttons();self.debug_status.set('A executar…');self.debug_location=None;self.pause_capture_pending=False;self.mark_debug_line();self.clear_debug_panels();self.invalidate_capture()
+            self.debug_state='running';self.update_debug_buttons();self.debug_status.set('DEBUG · A executar…');self.debug_location=None;self.pause_capture_pending=False;self.mark_debug_line();self.clear_debug_panels();self.invalidate_capture()
         elif kind=='PAUSED':
             reason,cls,src,line,method=fields;line=int(line);self.debug_state='paused';self.update_debug_buttons();self.keyword_active=False;self.active_xpath='';self.debug_status.set(f'Pausado · {src.rsplit("/",1)[-1]}:{line}');self.log(f'[Debug] {reason} · {cls}.{method} ({src}:{line})\n')
             self.invalidate_capture();self.pause_capture_pending=bool(self.device);self.pause_deadline=time.monotonic()+8;self.request_capture('screen');self.request_capture('tree')
