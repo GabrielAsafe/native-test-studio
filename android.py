@@ -1,45 +1,10 @@
-"""Android UI inspection, a limited Gherkin reader, and Katalon export."""
+"""ADB inspection and single-action testing. Does not interpret Groovy."""
 from dataclasses import dataclass
-from pathlib import Path
-import io, re, shlex, subprocess, time, uuid, json
+import io, re, shlex, subprocess, time, uuid
 from lxml import etree
 from PIL import Image
 
 class StudioError(Exception): pass
-
-@dataclass(frozen=True)
-class Step:
-    keyword: str
-    text: str
-    line: int
-    scenario: str
-
-KEYWORDS = {'Given':'Given','When':'When','Then':'Then','And':None,'But':None,'*':None,
-            'Dado':'Given','Dada':'Given','Dados':'Given','Dadas':'Given','Quando':'When','Então':'Then','Entao':'Then','E':None,'Mas':None}
-
-def parse_feature(source):
-    steps=[]; scenario=None; prev=None; feature=False
-    for n, raw in enumerate(source.splitlines(),1):
-        s=raw.strip()
-        if not s or s.startswith(('#','@')): continue
-        if re.match(r'^(Feature|Funcionalidade|Característica|Caracteristica):',s):
-            if feature: raise StudioError(f'L{n}: apenas uma Feature por ficheiro.')
-            feature=True; continue
-        if re.match(r'^(Scenario Outline|Scenario Template|Examples|Esquema do Cenário|Esquema do Cenario|Delineação do Cenário|Delineacao do Cenario|Exemplos|Rule|Regra):',s):
-            raise StudioError(f'L{n}: esta versão não suporta Rules, Scenario Outline ou Examples.')
-        if s.startswith(('|','"""','```')): raise StudioError(f'L{n}: tabelas e doc strings não são suportadas nesta versão.')
-        m=re.match(r'^(Scenario|Example|Background|Cenário|Cenario|Exemplo|Contexto|Fundo):\s*(.*)$',s)
-        if m:
-            if not feature: raise StudioError(f'L{n}: falta Feature.')
-            scenario=f'{m[1]}: {m[2]} (L{n})'; prev=None; continue
-        m=re.match(r'^(Given|When|Then|And|But|\*|Dado|Dada|Dados|Dadas|Quando|Então|Entao|E|Mas)\s+(.+)$',s)
-        if m:
-            if scenario is None: raise StudioError(f'L{n}: passo fora de cenário.')
-            kw=KEYWORDS[m[1]] or prev
-            if not kw: raise StudioError(f'L{n}: passo sem Given/When/Then anterior.')
-            steps.append(Step(kw,m[2],n,scenario)); prev=kw
-    if not feature or not steps: raise StudioError('É necessário um ficheiro Feature com passos Gherkin.')
-    return steps
 
 def xpath_literal(value):
     if "'" not in value: return "'"+value+"'"
@@ -177,8 +142,6 @@ LOCATOR_ACTIONS=set(ACTIONS[:6]); VALUE_ACTIONS={'set text','wait','launch'}
 def groovy_string(s):
     return "'"+str(s).replace('\\','\\\\').replace("'","\\'").replace('\r','\\r').replace('\n','\\n').replace('\t','\\t')+"'"
 
-def regex_exact(s): return '^\\Q'+s.replace('\\E','\\E\\\\E\\Q')+'\\E$'
-
 def validate_action(a):
     k=a.get('kind'); v=a.get('value',''); xp=a.get('xpath','')
     if k not in ACTIONS: raise StudioError('Ação desconhecida.')
@@ -193,71 +156,3 @@ def validate_action(a):
     if k=='launch' and not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+',v): raise StudioError('Package inválido.')
     if not isinstance(a.get('timeout',10),int) or not 1<=a.get('timeout',10)<=120: raise StudioError('Timeout deve ser 1–120.')
 
-def groovy_action(a):
-    validate_action(a); k=a['kind']; x=groovy_string(a.get('xpath','')); v=groovy_string(a.get('value','')); t=a.get('timeout',10)
-    call={'tap':f'Mobile.tap(obj({x}), {t}, FH.STOP_ON_FAILURE)',
-          'set text':f'Mobile.setText(obj({x}), {v}, {t}, FH.STOP_ON_FAILURE)',
-          'verify visible':f'assert Mobile.verifyElementVisible(obj({x}), {t}, FH.STOP_ON_FAILURE)',
-          'verify absent':f'assert Mobile.verifyElementNotExist(obj({x}), {t}, FH.STOP_ON_FAILURE)',
-          'long press':f'Mobile.tapAndHold(obj({x}), 2, {t}, FH.STOP_ON_FAILURE)',
-          'scroll and tap':f'scrollAndTap({x}, {t})', 'scroll down':'swipe(true)', 'scroll up':'swipe(false)',
-          'back':'Mobile.pressBack(FH.STOP_ON_FAILURE)', 'launch':f'Mobile.startExistingApplication({v})'}
-    if k=='wait': return f'sleep({int(float(a["value"])*1000)}L)'
-    return call[k]
-
-HEADER='''import io.cucumber.java.en.Given
-import io.cucumber.java.en.When
-import io.cucumber.java.en.Then
-import com.kms.katalon.core.mobile.keyword.MobileBuiltInKeywords as Mobile
-import com.kms.katalon.core.testobject.MobileTestObject
-import com.kms.katalon.core.enums.mobile.LocatorStrategy
-import com.kms.katalon.core.model.FailureHandling as FH
-
-'''
-HELPERS='''    private MobileTestObject obj(String xpath) {
-        MobileTestObject o = new MobileTestObject(xpath)
-        o.setLocatorStrategy(LocatorStrategy.XPATH)
-        o.setLocatorValue(LocatorStrategy.XPATH, xpath)
-        return o
-    }
-
-    private void swipe(boolean down) {
-        int x = (int)(Mobile.getDeviceWidth() / 2)
-        int h = Mobile.getDeviceHeight()
-        int a = (int)(h * 0.75), b = (int)(h * 0.25)
-        Mobile.swipe(x, down ? a : b, x, down ? b : a)
-    }
-
-    private void scrollAndTap(String xpath, int timeout) {
-        for (int i = 0; i <= 10; i++) {
-            if (Mobile.verifyElementVisible(obj(xpath), 2, FH.OPTIONAL)) {
-                Mobile.tap(obj(xpath), timeout, FH.STOP_ON_FAILURE)
-                return
-            }
-            if (i < 10) swipe(true)
-        }
-        throw new AssertionError((Object)('Element not found: ' + xpath))
-    }
-'''
-
-def generate(source,mappings,class_name='US3Generated',package='repo'):
-    if not re.fullmatch(r'[A-Za-z_]\w*',class_name,re.ASCII) or not re.fullmatch(r'[A-Za-z_]\w*(\.[A-Za-z_]\w*)*',package,re.ASCII): raise StudioError('Classe ou package Groovy inválidos.')
-    steps=parse_feature(source); unique={}
-    for s in steps: unique.setdefault(s.text,s)
-    missing=[s for s in unique if not mappings.get(s)]
-    if missing: raise StudioError('Passos sem ações:\n'+'\n'.join(missing))
-    code=f'package {package}\n\n'+HEADER+f'class {class_name} {{\n'+HELPERS
-    for i,(text,s) in enumerate(unique.items(),1):
-        code+=f'\n    @{s.keyword}({groovy_string(regex_exact(text))})\n    public void step_{i:03d}() {{\n'
-        code+=''.join('        '+groovy_action(a)+'\n' for a in mappings[text])+'    }\n'
-    return code+'}\n'
-
-def export_project(dest,source,mappings,class_name,package,feature_name):
-    if not re.fullmatch(r'[A-Za-z0-9_-]+',feature_name): raise StudioError('Nome da Feature: apenas letras ASCII, números, _ e -.')
-    code=generate(source,mappings,class_name,package)
-    root=Path(dest); feature=root/'Include'/'features'/f'{feature_name}.feature'; script=root/'Include'/'scripts'/'groovy'/Path(*package.split('.'))/f'{class_name}.groovy'; runner=root/'KATALON_TEST_CASE.txt'
-    for p in (feature,script,runner):
-        if p.exists(): raise StudioError(f'Não vou sobrescrever: {p}')
-    for p,body in ((feature,source),(script,code),(runner,f"import com.kms.katalon.core.cucumber.keyword.CucumberBuiltinKeywords as CucumberKW\nCucumberKW.runFeatureFile('Include/features/{feature_name}.feature')\n")):
-        p.parent.mkdir(parents=True,exist_ok=True); p.write_text(body,encoding='utf-8')
-    return feature,script,runner

@@ -1,223 +1,353 @@
 #!/usr/bin/env python3
-import argparse, json, queue, threading, tkinter as tk
-from tkinter import ttk, filedialog, messagebox
+"""Native Katalon source editor and Android inspector. No replacement Groovy runtime."""
+import argparse, os, queue, re, shlex, subprocess, threading, traceback
 from pathlib import Path
-from PIL import Image, ImageTk
-from core import (Device, StudioError, adb_devices, parse_feature, xpath_literal, ACTIONS,
-                  LOCATOR_ACTIONS, validate_action, export_project, generate)
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox, simpledialog
+from PIL import ImageTk
+from lxml import etree
+from android import Device, adb_devices, StudioError, validate_action, groovy_string, xpath_literal
+import project as p
 
-HERE=Path(__file__).resolve().parent
+TEXT_EXT={'.groovy','.feature','.tc','.rs','.ts','.prj','.glbl','.xml','.json','.md','.txt','.properties','.py','.cjs','.js','.yaml','.yml','.gradle','.csv','.dat','.log','.sh','.ps1','.gitignore'}
+BG='#161b22'; FG='#e6edf3'
 
 class Studio(tk.Tk):
-    def __init__(self, adb='adb'):
-        super().__init__(); self.title('Android BDD Studio · Gherkin → Katalon'); self.geometry('1370x850'); self.minsize(1000,650)
-        self.adb=adb; self.device=None; self.busy=False; self.results=queue.Queue(); self.tree=None; self.image=None; self.photo=None; self.transform=(0,0,1); self.steps=[]; self.mapping={}; self.current=None; self.hit_nodes=[]; self.hit_index=0; self.hover_point=None
-        self.serial=tk.StringVar(); self.status=tk.StringVar(value='Liga o Android por USB e autoriza a depuração.'); self.auto=tk.BooleanVar(value=True); self.control=tk.BooleanVar(value=False); self.kind=tk.StringVar(value='tap'); self.xpath=tk.StringVar(); self.value=tk.StringVar(); self.timeout=tk.StringVar(value='10'); self.appid=tk.StringVar(value='com.simpdabelle.smartpantry'); self.cls=tk.StringVar(value='US3Generated'); self.pkg=tk.StringVar(value='repo'); self.fname=tk.StringVar(value='US3Generated'); self.hover=tk.StringVar(value='Passa o rato sobre o ecrã para inspecionar.'); self.selected=tk.StringVar(value='Nenhum elemento selecionado.')
-        self.build(); self.after(80,self.poll); self.after(1800,self.auto_tick)
-        self.editor.insert('1.0',(HERE/'US3.feature').read_text(encoding='utf-8')); self.load_steps(); self.after(200,self.scan)
-    def button(self,parent,text,command,**kw): return ttk.Button(parent,text=text,command=command,**kw)
+    def __init__(self,root=None):
+        super().__init__(); self.title('Native Test Studio · Katalon workspace'); self.geometry('1500x900'); self.minsize(1000,650)
+        self.rootdir=None; self.file=None; self.original=None; self.original_text=''; self.device=None; self.img=None; self.hierarchy=None; self.photo=None; self.node=None; self.selected_node=None; self.rect=None; self.scale=1; self.offset=(0,0); self.busy=False; self.proc=None; self.debugproc=None; self.events=queue.Queue(); self.breakpoints={}; self.closing=False
+        self.style=ttk.Style(self); self.style.theme_use('clam'); self.style.configure('Treeview',background='#202832',foreground=FG,fieldbackground='#202832',rowheight=24); self.style.map('Treeview',background=[('selected','#365b83')]); self.style.configure('TButton',padding=5)
+        self.build(); self.protocol('WM_DELETE_WINDOW',self.close); self.after(80,self.poll); self.after(2500,self.auto_refresh)
+        if root: self.open_project(Path(root))
+    def guard(self,fn):
+        try: return fn()
+        except Exception as e: self.log('ERRO: '+str(e)+'\n'); messagebox.showerror('Native Test Studio',str(e),parent=self)
+    def button(self,frame,text,fn,side='left',**kw): return ttk.Button(frame,text=text,command=lambda:self.guard(fn),**kw).pack(side=side,padx=2,pady=2)
     def build(self):
-        top=ttk.Frame(self,padding=7); top.pack(fill='x')
-        ttk.Label(top,text='Android BDD Studio',font=('TkDefaultFont',15,'bold')).pack(side='left',padx=(0,15))
-        self.devices=ttk.Combobox(top,textvariable=self.serial,state='readonly',width=22); self.devices.pack(side='left'); self.button(top,'Dispositivos',self.scan).pack(side='left',padx=3); self.button(top,'Ligar',self.connect).pack(side='left'); self.button(top,'Atualizar ecrã',self.refresh).pack(side='left',padx=5); ttk.Checkbutton(top,text='Auto',variable=self.auto).pack(side='left'); ttk.Label(top,textvariable=self.status,wraplength=430).pack(side='left',padx=10)
-        panes=ttk.Panedwindow(self,orient='horizontal'); panes.pack(fill='both',expand=True,padx=8,pady=4)
-        left=ttk.Frame(panes,padding=5); middle=ttk.Frame(panes,padding=5); right=ttk.Frame(panes,padding=5); panes.add(left,weight=3); panes.add(middle,weight=3); panes.add(right,weight=4)
-        ttk.Label(left,text='1  ·  Gherkin',font=('TkDefaultFont',12,'bold')).pack(anchor='w'); bar=ttk.Frame(left); bar.pack(fill='x'); self.button(bar,'Abrir .feature',self.open_feature).pack(side='left'); self.button(bar,'Ler passos',self.load_steps).pack(side='left',padx=4)
-        self.editor=tk.Text(left,height=12,wrap='none',undo=True,font=('TkFixedFont',10)); self.editor.pack(fill='both',expand=True,pady=5)
-        ttk.Label(left,text='Passos · seleciona onde gravar ações').pack(anchor='w'); self.step_list=ttk.Treeview(left,columns=('step','count'),show='headings',selectmode='browse',height=12); self.step_list.heading('step',text='Passo / cenário'); self.step_list.heading('count',text='Ações'); self.step_list.column('step',width=265); self.step_list.column('count',width=50,stretch=False); self.step_list.pack(fill='both',expand=True); self.step_list.bind('<<TreeviewSelect>>',self.select_step)
-        ttk.Label(middle,text='2  ·  Ecrã Android',font=('TkDefaultFont',12,'bold')).pack(anchor='w'); ttk.Checkbutton(middle,text='Controlar por clique (desligado = inspecionar)',variable=self.control).pack(anchor='w'); self.canvas=tk.Canvas(middle,bg='#20242b',highlightthickness=0,width=330,height=530); self.canvas.pack(fill='both',expand=True,pady=4); self.canvas.bind('<Configure>',lambda e:self.draw()); self.canvas.bind('<Motion>',self.on_hover); self.canvas.bind('<Leave>',lambda e:self.canvas.delete('hover')); self.canvas.bind('<Button-1>',self.on_click); self.canvas.bind('<Button-3>',self.next_hit)
-        ttk.Label(middle,textvariable=self.hover,wraplength=330,justify='left').pack(fill='x'); nav=ttk.Frame(middle); nav.pack(fill='x'); self.button(nav,'Voltar',lambda:self.navigate('back')).pack(side='left'); self.button(nav,'Descer',lambda:self.navigate('scroll down')).pack(side='left',padx=3); self.button(nav,'Subir',lambda:self.navigate('scroll up')).pack(side='left'); self.button(nav,'Elemento pai',self.next_hit).pack(side='left',padx=3)
-        ttk.Label(right,text='3  ·  Inspecionar e gravar',font=('TkDefaultFont',12,'bold')).pack(anchor='w'); ttk.Label(right,textvariable=self.selected,wraplength=400,justify='left').pack(fill='x',pady=4)
-        form=ttk.Frame(right); form.pack(fill='x'); form.columnconfigure(1,weight=1)
-        for row,(label,var) in enumerate([('Ação',self.kind),('XPath',self.xpath),('Valor / texto',self.value),('Timeout (s)',self.timeout)]):
-            ttk.Label(form,text=label).grid(row=row,column=0,sticky='w',pady=3)
-            if row==0: ttk.Combobox(form,textvariable=var,values=ACTIONS,state='readonly').grid(row=row,column=1,sticky='ew',padx=4)
-            else: ttk.Entry(form,textvariable=var).grid(row=row,column=1,sticky='ew',padx=4)
-        quick=ttk.Frame(right); quick.pack(fill='x'); self.button(quick,'XPath por texto',self.text_xpath).pack(side='left'); self.button(quick,'Copiar XPath',lambda:self.copy(self.xpath.get())).pack(side='left',padx=3); self.button(quick,'Copiar ID',lambda:self.copy(getattr(self,'selected_id',''))).pack(side='left')
-        bar=ttk.Frame(right); bar.pack(fill='x',pady=4); self.button(bar,'Adicionar',self.add_action).pack(side='left'); self.button(bar,'Executar ação',self.test_action).pack(side='left',padx=3); self.button(bar,'Gravar + executar',lambda:self.add_action(True)).pack(side='left')
-        self.step_label=ttk.Label(right,text='Seleciona um passo',wraplength=400); self.step_label.pack(fill='x',pady=4); self.action_list=tk.Listbox(right,height=8,font=('TkFixedFont',9)); self.action_list.pack(fill='both',expand=True); self.action_list.bind('<<ListboxSelect>>',self.edit_action)
-        edits=ttk.Frame(right); edits.pack(fill='x'); self.button(edits,'Remover',self.remove_action).pack(side='left'); self.button(edits,'↑',lambda:self.move(-1)).pack(side='left'); self.button(edits,'↓',lambda:self.move(1)).pack(side='left'); self.button(edits,'Substituir',self.replace_action).pack(side='left'); self.button(edits,'Testar passo',self.test_step).pack(side='left',padx=3)
-        self.button(right,'Testar cenário selecionado (ADB)',self.test_scenario).pack(fill='x',pady=4)
-        export=ttk.LabelFrame(right,text='4  ·  Guardar / exportar',padding=5); export.pack(fill='x',pady=5); export.columnconfigure(1,weight=1)
-        for i,(label,var) in enumerate([('App ID',self.appid),('Classe',self.cls),('Package',self.pkg),('Feature',self.fname)]): ttk.Label(export,text=label).grid(row=i,column=0,sticky='w'); ttk.Entry(export,textvariable=var).grid(row=i,column=1,sticky='ew',pady=1)
-        bar=ttk.Frame(export); bar.grid(row=4,column=0,columnspan=2,sticky='ew',pady=4); self.button(bar,'Guardar projeto',self.save).pack(side='left'); self.button(bar,'Abrir projeto',self.open_project).pack(side='left',padx=3); self.button(bar,'Exportar Katalon',self.export).pack(side='left')
-        self.log=tk.Text(right,height=4,state='disabled',wrap='word',font=('TkFixedFont',9)); self.log.pack(fill='both',expand=False)
-    def error(self,e): self.status.set(str(e)); self.write_log('ERRO: '+str(e)); messagebox.showerror('Android BDD Studio',str(e),parent=self)
-    def write_log(self,msg): self.log.configure(state='normal'); self.log.insert('end',msg+'\n'); self.log.see('end'); self.log.configure(state='disabled')
-    def job(self,func,done=None,quiet=False):
-        if self.busy:
-            if not quiet: self.status.set('Já há uma operação ADB em curso; tenta novamente quando terminar.')
-            return False
+        menu=tk.Menu(self); self.config(menu=menu)
+        file=tk.Menu(menu,tearoff=False); menu.add_cascade(label='Projeto',menu=file)
+        for name,fn in [('Novo projeto vazio',lambda:self.new(False)),('Novo a partir de template',lambda:self.new(True)),('Clonar projeto existente',lambda:self.new(True,True)),('Abrir projeto',self.choose_project),('Novo ficheiro',self.new_file),('Novo Test Case',self.new_case),('Nova Test Suite',self.new_suite),('Abrir ficheiro original',self.open_raw),('Guardar',self.save),('Validar estrutura',self.validate),('Atualizar árvore',self.refresh_tree)]: file.add_command(label=name,command=lambda f=fn:self.guard(f))
+        run=tk.Menu(menu,tearoff=False); menu.add_cascade(label='Executar / Debug',menu=run)
+        for name,fn in [('Executar comando externo…',self.run_external),('Ligar JDB a JVM JDWP…',self.attach_jdb),('Breakpoint na linha atual…',self.breakpoint),('Enviar breakpoints locais',self.send_breakpoints),('Continuar (cont)',lambda:self.jdb('cont')),('Step into (step)',lambda:self.jdb('step')),('Step over (next)',lambda:self.jdb('next')),('Variáveis locais',lambda:self.jdb('locals')),('Stack trace',lambda:self.jdb('where')),('Terminar processo',self.stop_process)]: run.add_command(label=name,command=lambda f=fn:self.guard(f))
+        bar=ttk.Frame(self); bar.pack(fill='x');
+        for name,fn in [('Abrir',self.choose_project),('Novo',lambda:self.new(False)),('Guardar',self.save),('+ Test Case',self.new_case),('+ Suite',self.new_suite),('+ Ficheiro',self.new_file),('Validar',self.validate),('Sync React',self.sync_dialog),('Executar…',self.run_external),('JDB',self.attach_jdb)]: self.button(bar,name,fn)
+        self.status=tk.StringVar(value='Abre ou cria um projeto Katalon.'); ttk.Label(self,textvariable=self.status,anchor='w').pack(side='bottom',fill='x')
+        outer=ttk.Panedwindow(self,orient='vertical'); outer.pack(fill='both',expand=True)
+        main=ttk.Panedwindow(outer,orient='horizontal'); outer.add(main,weight=5)
+        left=ttk.Frame(main,width=270); main.add(left,weight=1); ttk.Label(left,text='PROJETO NATIVO').pack(anchor='w',padx=5,pady=4)
+        self.tree=ttk.Treeview(left,show='tree'); sb=ttk.Scrollbar(left,orient='vertical',command=self.tree.yview); self.tree.configure(yscrollcommand=sb.set); sb.pack(side='right',fill='y'); self.tree.pack(fill='both',expand=True); self.tree.bind('<<TreeviewOpen>>',self.expand); self.tree.bind('<Double-1>',lambda e:self.guard(self.open_selected)); self.paths={}
+        middle=ttk.Frame(main,width=700); main.add(middle,weight=4); self.filelabel=tk.StringVar(value='Nenhum ficheiro aberto'); ttk.Label(middle,textvariable=self.filelabel).pack(anchor='w',padx=4,pady=4)
+        editbar=ttk.Frame(middle); editbar.pack(fill='x'); self.button(editbar,'Ir para linha',self.goto); self.button(editbar,'Procurar',self.find_text); self.button(editbar,'Breakpoint',self.breakpoint); self.button(editbar,'Abrir script do .tc',self.open_case_script)
+        ed=ttk.Frame(middle); ed.pack(fill='both',expand=True); self.lines=tk.Canvas(ed,width=58,background='#222b36',highlightthickness=0); self.lines.pack(side='left',fill='y'); self.lines.bind('<Button-1>',lambda e:self.guard(lambda:self.breakpoint(int(self.editor.index('@0,'+str(e.y)).split('.')[0]))))
+        self.editor=tk.Text(ed,undo=True,wrap='none',font=('DejaVu Sans Mono',11),bg=BG,fg=FG,insertbackground='white',selectbackground='#365b83',tabs=('4c',)); self.editor.pack(side='left',fill='both',expand=True)
+        y=ttk.Scrollbar(ed,command=self.editor.yview); y.pack(side='right',fill='y'); self.editor.configure(yscrollcommand=lambda a,b:(y.set(a,b),self.draw_lines())); x=ttk.Scrollbar(middle,orient='horizontal',command=self.editor.xview); x.pack(fill='x'); self.editor.configure(xscrollcommand=x.set)
+        self.editor.bind('<<Modified>>',self.modified); self.editor.bind('<Configure>',lambda e:self.draw_lines()); self.editor.bind('<KeyRelease>',lambda e:self.draw_lines()); self.editor.bind('<MouseWheel>',lambda e:self.after_idle(self.draw_lines)); self.editor.bind('<Button-4>',lambda e:self.after_idle(self.draw_lines)); self.editor.bind('<Button-5>',lambda e:self.after_idle(self.draw_lines))
+        for tag,color in [('keyword','#ff9bce'),('string','#a5d6a7'),('comment','#8392a5'),('annotation','#d2a8ff'),('search','#f3be57')]: self.editor.tag_configure(tag,foreground=color)
+        right=ttk.Frame(main,width=440); main.add(right,weight=2); top=ttk.Frame(right); top.pack(fill='x'); self.serial=tk.StringVar(); self.devices=ttk.Combobox(top,textvariable=self.serial,state='readonly',width=22); self.devices.pack(side='left',fill='x',expand=True); self.button(top,'ADB',self.list_devices); self.button(top,'Ligar',self.connect)
+        buttons=ttk.Frame(right); buttons.pack(fill='x'); self.button(buttons,'Capturar',self.capture); self.button(buttons,'Voltar',lambda:self.device_action(lambda d:d.key(4))); self.button(buttons,'↑',lambda:self.device_action(lambda d:d.swipe('up'))); self.button(buttons,'↓',lambda:self.device_action(lambda d:d.swipe('down'))); self.live=tk.BooleanVar(); ttk.Checkbutton(buttons,text='Auto',variable=self.live).pack(side='left'); self.control=tk.BooleanVar(); ttk.Checkbutton(buttons,text='Clique envia tap',variable=self.control).pack(side='left')
+        self.canvas=tk.Canvas(right,bg='#11161d',height=350,highlightthickness=0); self.canvas.pack(fill='both',expand=True); self.canvas.bind('<Configure>',lambda e:self.render()); self.canvas.bind('<Motion>',self.hover); self.canvas.bind('<Button-1>',self.select_node); self.canvas.bind('<Leave>',lambda e:self.clear_hover())
+        self.inspect=tk.StringVar(value='Passa o rato sobre o ecrã. Clica para fixar.'); ttk.Label(right,textvariable=self.inspect,wraplength=415,justify='left').pack(fill='x',padx=4,pady=4)
+        self.package=tk.StringVar(value='com.simpdabelle.smartpantry'); self.xp=tk.StringVar(); self.testid=tk.StringVar(); self.value=tk.StringVar(); self.action=tk.StringVar(value='tap');
+        for title,var in [('Package',self.package),('testID',self.testid),('XPath',self.xp),('Valor',self.value)]:
+            row=ttk.Frame(right); row.pack(fill='x',padx=3,pady=1); ttk.Label(row,text=title,width=9).pack(side='left'); ttk.Entry(row,textvariable=var).pack(side='left',fill='x',expand=True)
+        r=ttk.Frame(right); r.pack(fill='x'); self.button(r,'Gerar XPath',self.generate_xpath); self.button(r,'Copiar',lambda:self.copy(self.xp.get())); self.button(r,'Guardar .rs',self.save_object); self.button(r,'Validar XPath',self.check_xpath)
+        r=ttk.Frame(right); r.pack(fill='x'); ttk.Combobox(r,textvariable=self.action,state='readonly',values=['tap','set text','verify visible','verify absent','long press','scroll and tap','scroll down','scroll up','back','wait','launch'],width=15).pack(side='left'); self.button(r,'Testar ação',self.test_action); self.button(r,'Inserir Groovy',self.insert_groovy)
+        console=ttk.Frame(outer); outer.add(console,weight=1); cb=ttk.Frame(console); cb.pack(fill='x'); ttk.Label(cb,text='CONSOLA / JDB / SYNC').pack(side='left'); self.button(cb,'Limpar',lambda:self.console.delete('1.0','end')); self.button(cb,'Parar',self.stop_process); self.input_target=tk.StringVar(value='JDB'); ttk.Combobox(cb,textvariable=self.input_target,values=['JDB','Processo'],state='readonly',width=9).pack(side='left'); self.command=tk.StringVar(); entry=ttk.Entry(cb,textvariable=self.command); entry.pack(side='left',fill='x',expand=True,padx=5); entry.bind('<Return>',lambda e:self.guard(self.send_command)); self.button(cb,'Enviar stdin',self.send_command)
+        self.console=tk.Text(console,height=8,bg='#10161d',fg='#d6e0e9',font=('DejaVu Sans Mono',10),wrap='word'); self.console.pack(fill='both',expand=True)
+        self.bind('<Control-s>',lambda e:(self.guard(self.save),'break')[-1]); self.bind('<Control-f>',lambda e:(self.guard(self.find_text),'break')[-1]); self.bind('<Control-o>',lambda e:(self.guard(self.choose_project),'break')[-1]);
+    def log(self,s): self.console.insert('end',s); self.console.see('end')
+    def require_project(self):
+        if not self.rootdir: raise StudioError('Abre um projeto primeiro.')
+        return self.rootdir
+    def dirty(self): return self.file is not None and self.editor.get('1.0','end-1c')!=self.original_text
+    def ask_save(self):
+        if not self.dirty(): return True
+        yes=messagebox.askyesnocancel('Alterações','Guardar alterações?',parent=self)
+        if yes is None:return False
+        if yes:self.save()
+        return True
+    def choose_project(self):
+        path=filedialog.askdirectory(parent=self,title='Raiz do projeto (.prj)');
+        if path:self.open_project(Path(path))
+    def open_project(self,path):
+        p.descriptor(path)
+        if not self.ask_save():return
+        self.rootdir=path.resolve(); self.file=None; self.original=None; self.original_text=''; self.editor.delete('1.0','end'); self.editor.edit_reset(); self.filelabel.set('Nenhum ficheiro aberto'); self.title('Native Test Studio · '+str(self.rootdir)); self.refresh_tree(); self.status.set(str(self.rootdir))
+    def new(self,template,copy=False):
+        src=None
+        if template:
+            src=filedialog.askdirectory(parent=self,title='Projeto Katalon de referência');
+            if not src:return
+        parent=filedialog.askdirectory(parent=self,title='Pasta onde criar o novo projeto');
+        if not parent:return
+        name=simpledialog.askstring('Novo projeto','Nome da nova pasta:',parent=self)
+        if not name:return
+        rel=p.namepath(name)
+        if len(rel.parts)!=1:raise StudioError('Usa um nome simples.')
+        dest=p.new_project(Path(parent)/rel,src,copy); self.open_project(dest)
+    def refresh_tree(self):
+        if not self.rootdir:return
+        self.tree.delete(*self.tree.get_children()); self.paths.clear(); self.populate('',self.rootdir)
+    def populate(self,item,path):
+        for child in sorted(path.iterdir(),key=lambda x:(not x.is_dir(),x.name.lower())):
+            if child.name in ('.git','.cache','__pycache__') or child.is_symlink():continue
+            i=self.tree.insert(item,'end',text=child.name); self.paths[i]=child
+            if child.is_dir():self.tree.insert(i,'end',text='…')
+    def expand(self,e=None):
+        i=self.tree.focus(); path=self.paths.get(i)
+        if path and path.is_dir():
+            kids=self.tree.get_children(i)
+            if len(kids)==1 and kids[0] not in self.paths:self.tree.delete(kids[0]); self.populate(i,path)
+    def open_selected(self):
+        path=self.paths.get(self.tree.focus())
+        if path and path.is_file():
+            if path.suffix=='.tc':self.open_file(p.case_script(self.rootdir,path))
+            else:self.open_file(path)
+    def open_raw(self):
+        path=self.paths.get(self.tree.focus())
+        if path and path.is_file():self.open_file(path)
+    def open_case_script(self):
+        path=self.paths.get(self.tree.focus())
+        if not path or path.suffix!='.tc':raise StudioError('Seleciona um .tc na árvore.')
+        self.open_file(p.case_script(self.rootdir,path))
+    def open_file(self,path):
+        if not self.ask_save():return
+        path=p.inside(self.require_project(),Path(path).relative_to(self.rootdir)); raw=path.read_bytes()
+        if len(raw)>5_000_000 or b'\x00' in raw:raise StudioError('Ficheiro binário ou demasiado grande.')
+        text=raw.decode('utf-8-sig'); self.file=path; self.original=raw; self.original_text=text.replace('\r\n','\n').replace('\r','\n'); self.editor.delete('1.0','end'); self.editor.insert('1.0',self.original_text); self.editor.edit_reset(); self.editor.edit_modified(False); self.modified(); self.highlight(); self.draw_lines()
+    def save(self):
+        if not self.file:return
+        if not self.dirty():return
+        if not self.file.exists() or self.file.read_bytes()!=self.original:raise StudioError('O ficheiro mudou no disco. Reabre-o antes de guardar, para não perder alterações externas.')
+        text=self.editor.get('1.0','end-1c'); encoded=text.replace('\n','\r\n' if b'\r\n' in self.original else '\n').encode('utf-8');
+        if self.original.startswith(b'\xef\xbb\xbf'):encoded=b'\xef\xbb\xbf'+encoded
+        p.atomic(self.file,encoded); self.original=encoded; self.original_text=text; self.editor.edit_modified(False); self.modified(); self.status.set('Guardado: '+str(self.file.relative_to(self.rootdir)))
+    def modified(self,e=None):
+        if self.file:self.filelabel.set(('● ' if self.dirty() else '')+str(self.file.relative_to(self.rootdir)))
+        self.editor.edit_modified(False); self.after_idle(self.draw_lines)
+        if getattr(self,'highlight_id',None):self.after_cancel(self.highlight_id)
+        self.highlight_id=self.after(200,self.highlight)
+    def highlight(self):
+        self.highlight_id=None
+        for tag in ('keyword','string','comment','annotation'):self.editor.tag_remove(tag,'1.0','end')
+        if not self.file or self.file.suffix not in ('.groovy','.feature','.py'):return
+        s=self.editor.get('1.0','end-1c'); pattern=r'(?P<comment>//[^\n]*|^\s*#[^\n]*)|(?P<string>"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\')|(?P<annotation>@\w+)|(?P<keyword>\b(?:package|import|class|def|void|public|private|static|new|if|else|for|while|return|try|catch|finally|throw|assert|true|false|null|Given|When|Then|And|But|Feature|Scenario|Background|Examples|Rule)\b)'
+        for m in re.finditer(pattern,s,re.M):self.editor.tag_add(m.lastgroup,f'1.0+{m.start()}c',f'1.0+{m.end()}c')
+    def draw_lines(self):
+        self.lines.delete('all'); i=self.editor.index('@0,0'); i=i.split('.')[0]+'.0'
+        while True:
+            d=self.editor.dlineinfo(i)
+            if d is None:break
+            y=d[1]+d[3]/2; n=int(i.split('.')[0]); self.lines.create_text(48,y,text=str(n),fill='#a8b3c5',anchor='e',font=('DejaVu Sans Mono',10))
+            if (str(self.file),n) in self.breakpoints:self.lines.create_oval(5,y-5,15,y+5,fill='#ef5350',outline='')
+            nxt=self.editor.index(f'{i}+1line');
+            if nxt==i or self.editor.compare(nxt,'>=','end'):break
+            i=nxt
+    def goto(self):
+        n=simpledialog.askinteger('Linha','Número de linha:',minvalue=1,parent=self)
+        if n:self.editor.mark_set('insert',f'{n}.0'); self.editor.see('insert'); self.editor.focus_set()
+    def find_text(self):
+        s=simpledialog.askstring('Procurar','Texto:',parent=self)
+        if not s:return
+        self.editor.tag_remove('search','1.0','end'); i=self.editor.search(s,'insert+1c',stopindex='end',nocase=True) or self.editor.search(s,'1.0',stopindex='end',nocase=True)
+        if i:self.editor.tag_add('search',i,f'{i}+{len(s)}c'); self.editor.mark_set('insert',i); self.editor.see(i)
+    def new_file(self):
+        root=self.require_project(); s=simpledialog.askstring('Novo ficheiro','Caminho relativo (ex. Include/features/US3.feature):',parent=self)
+        if not s:return
+        dest=p.inside(root,p.namepath(s))
+        if dest.exists():raise StudioError('Já existe.')
+        if not self.ask_save():return
+        p.atomic(dest,''); self.refresh_tree(); self.open_file(dest)
+    def new_case(self):
+        root=self.require_project(); s=simpledialog.askstring('Novo Test Case','Nome/caminho (ex. Inventario/TC18_US3):',parent=self)
+        if not s:return
+        feature=None
+        if messagebox.askyesno('BDD','Associar a um .feature existente?',parent=self):
+            f=filedialog.askopenfilename(parent=self,initialdir=root/'Include/features',filetypes=[('Gherkin','*.feature')]);
+            if not f:return
+            feature=f
+        if not self.ask_save():return
+        dest=p.create_case(root,s,feature); self.refresh_tree(); self.open_file(dest)
+    def new_suite(self):
+        root=self.require_project(); cases=sorted((root/'Test Cases').rglob('*.tc'))
+        if not cases:raise StudioError('Cria Test Cases primeiro.')
+        name=simpledialog.askstring('Nova Test Suite','Nome/caminho:',parent=self)
+        if not name:return
+        win=tk.Toplevel(self); win.title('Selecionar Test Cases'); win.transient(self); win.geometry('600x450'); box=tk.Listbox(win,selectmode='extended',exportselection=False); box.pack(fill='both',expand=True)
+        for c in cases:box.insert('end',str(c.relative_to(root)))
+        def finish():
+            selected=[cases[i] for i in box.curselection()]
+            if not selected:raise StudioError('Seleciona pelo menos um caso.')
+            if not self.ask_save():return
+            dest=p.create_suite(root,name,selected); win.destroy(); self.refresh_tree(); self.open_file(dest)
+        self.button(win,'Criar suite',finish,side='bottom'); win.grab_set()
+    def validate(self):
+        issues=p.validate(self.require_project()); self.log('\nValidação estrutural (não compila Groovy):\n'+('\n'.join(issues) if issues else 'Sem problemas detetados.')+'\n')
+    def copy(self,s): self.clipboard_clear(); self.clipboard_append(s)
+    def work(self,fn,done):
+        if self.busy:raise StudioError('Já existe uma operação Android em curso.')
         self.busy=True
         def run():
-            try: self.results.put((True,func(),done,quiet))
-            except Exception as e: self.results.put((False,e,done,quiet))
-        threading.Thread(target=run,daemon=True).start(); return True
+            try:self.events.put(('done',done,fn()))
+            except Exception as e:self.events.put(('error',str(e)))
+        threading.Thread(target=run,daemon=True).start()
     def poll(self):
         try:
             while True:
-                ok,data,done,quiet=self.results.get_nowait(); self.busy=False
-                if ok:
-                    if done: done(data)
-                elif quiet: self.status.set(str(data))
-                else: self.error(data)
-        except queue.Empty: pass
-        finally: self.after(80,self.poll)
-    def scan(self):
-        def done(devs):
-            self.devices['values']=devs
-            if len(devs)==1: self.serial.set(devs[0]); self.connect()
-            elif devs: self.status.set('Escolhe um dispositivo e clica Ligar.')
-            else: self.status.set('Sem dispositivos ADB autorizados.')
-        self.job(lambda:adb_devices(self.adb),done)
+                ev=self.events.get_nowait(); kind=ev[0]
+                if kind=='done':self.busy=False; self.guard(lambda:ev[1](ev[2]))
+                elif kind=='error':self.busy=False; self.status.set(ev[1]); self.log('ANDROID: '+ev[1]+'\n')
+                elif kind=='log':self.log(ev[1])
+                elif kind=='exit':
+                    if self.proc is ev[1]:self.proc=None
+                    if self.debugproc is ev[1]:self.debugproc=None
+                    self.log(f'\n[Processo terminou: {ev[2]}]\n'); self.refresh_tree()
+        except queue.Empty:pass
+        if not self.closing:self.after(80,self.poll)
+    def list_devices(self):self.work(adb_devices,self.show_devices)
+    def show_devices(self,devices):
+        self.devices['values']=devices
+        if devices:self.serial.set(devices[0]); self.status.set('Seleciona o dispositivo e carrega Ligar.')
+        else:self.status.set('Sem dispositivos ADB autorizados.')
     def connect(self):
-        if self.busy: return
-        if not self.serial.get(): return self.error('Escolhe um dispositivo autorizado.')
-        self.device=Device(self.adb,self.serial.get()); self.tree=None; self.image=None; self.draw(); self.refresh()
-    def refresh(self,quiet=False):
-        if not self.device:
-            if not quiet: self.status.set('Liga um dispositivo primeiro.')
+        if not self.serial.get():raise StudioError('Seleciona um dispositivo autorizado.')
+        if self.busy:raise StudioError('Operação Android em curso.')
+        self.device=Device('adb',self.serial.get()); self.capture()
+    def capture(self):
+        if not self.device:raise StudioError('Liga um dispositivo primeiro.')
+        self.status.set('A capturar ecrã e hierarquia…'); self.work(self.device.snapshot,self.show_snapshot)
+    def show_snapshot(self,result):
+        self.img,self.hierarchy=result; self.node=None; self.selected_node=None; self.render(); self.status.set(f'Android: {len(self.hierarchy.nodes)} elementos; captura atualizada.')
+    def auto_refresh(self):
+        if not self.closing:
+            if self.live.get() and self.device and not self.busy and not self.proc and not self.debugproc:self.guard(self.capture)
+            self.after(2500,self.auto_refresh)
+    def render(self):
+        self.canvas.delete('all'); self.rect=None
+        if self.img is None:return
+        w,h=self.img.size; W=max(1,self.canvas.winfo_width()); H=max(1,self.canvas.winfo_height()); self.scale=min(W/w,H/h); size=(max(1,int(w*self.scale)),max(1,int(h*self.scale))); self.offset=((W-size[0])/2,(H-size[1])/2); self.photo=ImageTk.PhotoImage(self.img.resize(size)); self.canvas.create_image(*self.offset,image=self.photo,anchor='nw')
+    def point(self,e):return int((e.x-self.offset[0])/self.scale),int((e.y-self.offset[1])/self.scale)
+    def hits(self,e):return self.hierarchy.hits(*self.point(e)) if self.hierarchy else []
+    def show_node(self,n):
+        if self.rect:self.canvas.delete(self.rect)
+        if n is None:return
+        x,y,X,Y=n.bounds; ox,oy=self.offset; s=self.scale; self.rect=self.canvas.create_rectangle(ox+x*s,oy+y*s,ox+X*s,oy+Y*s,outline='#56e79b',width=2)
+        a=n.attrs; self.inspect.set(f"ID: {a.get('resource-id') or '—'}\nTexto: {a.get('text') or '—'} | Desc: {a.get('content-desc') or '—'}\n{a.get('class','')} | {n.bounds}")
+    def hover(self,e):
+        hits=self.hits(e); self.node=next((n for n in hits if n.attrs.get('resource-id')),hits[0] if hits else None); self.show_node(self.node)
+    def clear_hover(self):self.show_node(self.selected_node)
+    def select_node(self,e):
+        if not self.hierarchy:return
+        if self.control.get():
+            x,y=self.point(e)
+            if self.img and 0<=x<self.img.width and 0<=y<self.img.height:self.guard(lambda:self.device_action(lambda d:d.tap(x,y)))
             return
-        device=self.device
-        def done(data):
-            self.image,self.tree=data; self.hover_point=None; self.hit_nodes=[]; self.draw(); self.status.set(f'Ecrã atualizado · {len(self.tree.nodes)} elementos')
-        self.job(device.snapshot,done,quiet)
-    def auto_tick(self):
-        if self.auto.get() and self.device and not self.busy: self.refresh(True)
-        self.after(1800,self.auto_tick)
-    def draw(self):
-        self.canvas.delete('all')
-        if self.image is None: return
-        w,h=self.image.size; cw,ch=max(1,self.canvas.winfo_width()),max(1,self.canvas.winfo_height()); s=min(cw/w,ch/h); sw,sh=max(1,round(w*s)),max(1,round(h*s)); x,y=(cw-sw)/2,(ch-sh)/2; self.transform=(x,y,s); self.photo=ImageTk.PhotoImage(self.image.resize((sw,sh),Image.Resampling.LANCZOS)); self.canvas.create_image(x,y,image=self.photo,anchor='nw')
-    def coords(self,e):
-        if self.image is None: return None
-        x,y,s=self.transform; p=(int((e.x-x)/s),int((e.y-y)/s)); w,h=self.image.size
-        return p if 0<=p[0]<w and 0<=p[1]<h else None
-    def on_hover(self,e):
-        p=self.coords(e)
-        if p is None or self.tree is None: return
-        self.hit_nodes=self.tree.hits(*p); self.hit_index=0; self.hover_point=p; self.show_hit(False)
-    def show_hit(self,select):
-        self.canvas.delete('hover')
-        if not self.hit_nodes: self.hover.set('Nenhum elemento acessível nesta posição.'); return
-        n=self.hit_nodes[self.hit_index]; a=n.attrs; x,y,s=self.transform; x1,y1,x2,y2=n.bounds; self.canvas.create_rectangle(x+x1*s,y+y1*s,x+x2*s,y+y2*s,outline='#54e6a1',width=2,tags='hover')
-        label=f"ID: {a.get('resource-id') or '—'}\nTexto: {a.get('text') or '—'} | Desc: {a.get('content-desc') or '—'}\n{a.get('class','')} · {self.hit_index+1}/{len(self.hit_nodes)}"
-        self.hover.set(label)
-        if select:
-            xp,quality=self.tree.locator(n); self.selected_id=a.get('resource-id',''); self.xpath.set(xp); self.selected.set(label+'\nLocator: '+quality)
-    def next_hit(self,e=None):
-        if self.hit_nodes: self.hit_index=(self.hit_index+1)%len(self.hit_nodes); self.show_hit(True)
-    def on_click(self,e):
-        p=self.coords(e)
-        if p is None or not self.tree: return
-        self.hit_nodes=self.tree.hits(*p); self.hit_index=0; self.show_hit(True)
-        if self.control.get() and self.device:
-            dev=self.device; self.job(lambda:dev.tap(*p),lambda _:self.after(300,self.refresh))
-    def navigate(self,k):
-        if not self.device: return self.error('Liga o Android primeiro.')
-        dev=self.device; self.job(lambda:dev.execute({'kind':k}),lambda _:self.after(250,self.refresh))
-    def copy(self,s): self.clipboard_clear(); self.clipboard_append(s); self.status.set('Copiado.')
-    def text_xpath(self): self.xpath.set('//*[@text='+xpath_literal(self.value.get())+']'); self.kind.set('verify visible')
-    def source(self): return self.editor.get('1.0','end-1c')
-    def open_feature(self):
-        p=filedialog.askopenfilename(filetypes=[('Gherkin','*.feature'),('Todos','*')]);
-        if p:
-            try:
-                src=Path(p).read_text(encoding='utf-8-sig'); parse_feature(src); self.editor.delete('1.0','end'); self.editor.insert('1.0',src); self.fname.set(Path(p).stem); self.load_steps()
-            except Exception as e: self.error(e)
-    def load_steps(self):
-        try: self.steps=parse_feature(self.source()); self.current=None; self.render_steps(); self.render_actions(); self.status.set(f'{len(self.steps)} passos lidos.')
-        except Exception as e: self.error(e)
-    def render_steps(self):
-        selection=self.step_list.selection(); self.step_list.delete(*self.step_list.get_children()); prev=None
-        for i,s in enumerate(self.steps):
-            if s.scenario!=prev:
-                self.step_list.insert('','end',iid='header'+str(i),values=(s.scenario,'')); prev=s.scenario
-            self.step_list.insert('','end',iid=str(i),values=(f'{s.keyword} {s.text}',len(self.mapping.get(s.text,[]))))
-        if selection and self.step_list.exists(selection[0]): self.step_list.selection_set(selection[0])
-    def select_step(self,e=None):
-        sel=self.step_list.selection()
-        if sel and sel[0].isdigit(): self.current=int(sel[0]); self.render_actions()
-        else: self.current=None; self.render_actions()
-    def actions(self): return self.mapping.setdefault(self.steps[self.current].text,[]) if self.current is not None else []
-    def render_actions(self):
-        self.action_list.delete(0,'end'); self.step_label.config(text=self.steps[self.current].text if self.current is not None else 'Seleciona um passo')
-        for i,a in enumerate(self.actions(),1): self.action_list.insert('end',f"{i:02} {a['kind']} {a.get('xpath','')} {a.get('value','')}")
-    def action(self):
-        k=self.kind.get(); v=self.value.get()
-        if k=='launch' and not v: v=self.appid.get()
-        try: t=int(self.timeout.get())
-        except ValueError: raise StudioError('Timeout deve ser um inteiro.')
-        a={'kind':k,'xpath':self.xpath.get().strip() if k in LOCATOR_ACTIONS else '', 'value':v if k in ('set text','launch','wait') else '', 'timeout':t}; validate_action(a); return a
-    def add_action(self,execute=False):
-        try:
-            if self.current is None: raise StudioError('Seleciona um passo Gherkin.')
-            if execute and (not self.device or self.busy): raise StudioError('Liga um dispositivo e termina a operação em curso.')
-            a=self.action(); self.actions().append(a); self.render_actions(); self.render_steps()
-            if execute: self.run_actions([a])
-        except Exception as e: self.error(e)
-    def edit_action(self,e=None):
-        sel=self.action_list.curselection()
-        if sel:
-            a=self.actions()[sel[0]]; self.kind.set(a['kind']); self.xpath.set(a.get('xpath','')); self.value.set(a.get('value','')); self.timeout.set(str(a.get('timeout',10)))
-    def remove_action(self):
-        sel=self.action_list.curselection()
-        if sel: self.actions().pop(sel[0]); self.render_actions(); self.render_steps()
-    def replace_action(self):
-        sel=self.action_list.curselection()
-        if sel:
-            try: self.actions()[sel[0]]=self.action(); self.render_actions()
-            except Exception as e: self.error(e)
-    def move(self,d):
-        sel=self.action_list.curselection(); a=self.actions()
-        if sel and 0<=sel[0]+d<len(a):
-            i=sel[0]; a[i],a[i+d]=a[i+d],a[i]; self.render_actions(); self.action_list.selection_set(i+d)
+        self.hover(e); n=self.node
+        if n:self.selected_node=n; self.testid.set(n.attrs.get('resource-id','')); self.xp.set(self.hierarchy.locator(n)[0]); self.show_node(n)
+    def generate_xpath(self):self.xp.set(p.testid_xpath(self.testid.get(),self.package.get()))
+    def check_xpath(self):
+        if not self.hierarchy:raise StudioError('Captura primeiro a hierarquia Android.')
+        nodes=self.hierarchy.matches(self.xp.get()); self.log(f'XPath: {len(nodes)} elementos na última captura.\n'); self.status.set(f'{len(nodes)} correspondências (1 = único nesta captura).');
+        if len(nodes)==1:self.show_node(nodes[0])
+    def save_object(self):
+        root=self.require_project(); name=simpledialog.askstring('Objeto nativo .rs','Caminho dentro do Object Repository:',initialvalue='AutoReact/Manual/'+(self.testid.get().split('/')[-1] or 'element'),parent=self)
+        if not name:return
+        obj=p.make_object(root,name,self.xp.get()); self.refresh_tree(); self.log(f'Objeto criado: {obj.relative_to(root)}\n'); self.copy('findTestObject('+groovy_string(obj.relative_to(root/'Object Repository').with_suffix('').as_posix())+')')
+    def device_action(self,fn):
+        if not self.device:raise StudioError('Liga o Android primeiro.')
+        d=self.device
+        def go():fn(d); return d.snapshot()
+        self.work(go,self.show_snapshot)
     def test_action(self):
-        try: self.run_actions([self.action()])
-        except Exception as e: self.error(e)
-    def test_step(self): self.run_actions(list(self.actions()))
-    def test_scenario(self):
-        if self.current is None: return self.error('Seleciona um passo do cenário.')
-        try:
-            steps=parse_feature(self.source()); scenario=self.steps[self.current].scenario
-            wanted=[s for s in steps if s.scenario==scenario or s.scenario.startswith(('Background:','Contexto:','Fundo:'))]
-            if not wanted: raise StudioError('Lê os passos novamente.')
-            missing=[s.text for s in wanted if not self.mapping.get(s.text)]
-            if missing: raise StudioError('Passos por configurar: '+', '.join(missing))
-            self.run_actions([a for s in wanted for a in self.mapping[s.text]])
-        except Exception as e: self.error(e)
-    def run_actions(self,actions):
-        if not actions: return self.error('Não há ações.')
-        if not self.device: return self.error('Liga o Android primeiro.')
-        dev=self.device
-        def task():
-            for i,a in enumerate(actions,1):
-                try: dev.execute(a)
-                except Exception as e: raise StudioError(f'Ação {i}/{len(actions)} ({a["kind"]}): {e}') from e
-            return len(actions)
-        def done(n): self.write_log(f'ADB: {n} ações concluídas.'); self.status.set('Execução ADB concluída.'); self.refresh(True)
-        if self.job(task,done): self.status.set('A executar ações no Android…')
-    def save(self):
-        p=filedialog.asksaveasfilename(defaultextension='.json',filetypes=[('Projeto BDD','*.json')]);
-        if p:
-            try: Path(p).write_text(json.dumps({'feature':self.source(),'mapping':self.mapping,'appid':self.appid.get(),'class':self.cls.get(),'package':self.pkg.get(),'name':self.fname.get()},ensure_ascii=False,indent=2),encoding='utf-8'); self.status.set('Projeto guardado localmente.')
-            except Exception as e: self.error(e)
-    def open_project(self):
-        p=filedialog.askopenfilename(filetypes=[('Projeto BDD','*.json')]);
-        if p:
-            try:
-                data=json.loads(Path(p).read_text(encoding='utf-8')); parse_feature(data['feature']); mappings=data['mapping'];
-                for actions in mappings.values():
-                    for a in actions: validate_action(a)
-                self.mapping=mappings; self.editor.delete('1.0','end'); self.editor.insert('1.0',data['feature']); self.appid.set(data.get('appid','')); self.cls.set(data.get('class','US3Generated')); self.pkg.set(data.get('package','repo')); self.fname.set(data.get('name','US3Generated')); self.load_steps()
-            except Exception as e: self.error(e)
-    def export(self):
-        try:
-            generate(self.source(),self.mapping,self.cls.get(),self.pkg.get())
-            p=filedialog.askdirectory(title='Pasta de exportação (idealmente vazia)')
-            if p:
-                files=export_project(p,self.source(),self.mapping,self.cls.get(),self.pkg.get(),self.fname.get()); self.status.set('Exportado.'); messagebox.showinfo('Exportação','\n'.join(str(x) for x in files),parent=self)
-        except Exception as e: self.error(e)
+        a={'kind':self.action.get(),'xpath':self.xp.get(),'value':self.value.get(),'timeout':10}; validate_action(a); self.device_action(lambda d:d.execute(a)); self.log('Ação ADB: '+a['kind']+'\n')
+    def insert_groovy(self):
+        if not self.file or self.file.suffix!='.groovy':raise StudioError('Abre um ficheiro Groovy primeiro.')
+        a={'kind':self.action.get(),'xpath':self.xp.get(),'value':self.value.get(),'timeout':10}; validate_action(a)
+        import uuid
+        var='nativeTarget_'+uuid.uuid4().hex[:8]
+        k=a['kind']; xp=groovy_string(a['xpath']); v=groovy_string(a['value']); prefix=''; target=''
+        if k in ('tap','set text','verify visible','verify absent','long press','scroll and tap'):
+            if k=='scroll and tap':raise StudioError('Para scroll and tap usa o teu helper existente; não é inserido um helper oculto.')
+            # Fully qualified names avoid altering the user's imports or helper APIs.
+            cls='com.kms.katalon.core.testobject.MobileTestObject'; ls='com.kms.katalon.core.enums.mobile.LocatorStrategy.XPATH'; target='new '+cls+'('+groovy_string(var)+')'; prefix=f'def {var} = {target}\n{var}.setLocatorStrategy({ls})\n{var}.setLocatorValue({ls}, {xp})\n'
+        M='com.kms.katalon.core.mobile.keyword.MobileBuiltInKeywords'; FH='com.kms.katalon.core.model.FailureHandling.STOP_ON_FAILURE'; calls={'tap':f'{M}.tap({var}, 10, {FH})','set text':f'{M}.setText({var}, {v}, 10, {FH})','verify visible':f'assert {M}.verifyElementVisible({var}, 10, {FH})','verify absent':f'assert {M}.verifyElementNotExist({var}, 10, {FH})','long press':f'{M}.tapAndHold({var}, 2, 10, {FH})','back':f'{M}.pressBack({FH})','launch':f'{M}.startExistingApplication({v})','wait':f'sleep({int(float(a["value"])*1000)}L)' if k=='wait' else ''}
+        if k.startswith('scroll '):raise StudioError('Usa o teu helper scrollUp()/scrollDown() no código.')
+        code=prefix+calls[k]; self.editor.insert('insert',code+'\n')
+    def sync_dialog(self):
+        root=self.require_project();
+        if not self.ask_save():return
+        script=filedialog.askopenfilename(parent=self,title='sync_katalon_objects.py original (com dependências)',filetypes=[('Python','*.py')],initialdir=Path(__file__).parent/'integrations')
+        if not script:return
+        react=filedialog.askdirectory(parent=self,title='Raiz React Native (src + node_modules)')
+        if not react:return
+        write=messagebox.askyesno('Sincronização','Escrever .rs em AutoReact? Não = apenas preview.',parent=self)
+        common=write and messagebox.askyesno('CommonSteps','Gerar também CommonSteps.groovy? Pode substituir o ficheiro (o script faz backup).',parent=self)
+        ui=None
+        if self.hierarchy and messagebox.askyesno('Hierarquia','Validar contra a última captura XML? O relatório pode conter dados do ecrã.',parent=self):
+            ui=root/'Reports/NativeStudio/hierarchy.xml'; p.atomic(ui,etree.tostring(self.hierarchy.root,encoding='utf-8'))
+        self.start_process(p.sync_command(script,react,root,write,common,ui),cwd=root)
+    def run_external(self):
+        root=self.require_project();
+        if not self.ask_save():return
+        s=simpledialog.askstring('Executar comando','Comando local (sem shell). Ex.: groovyc -cp ... ficheiro.groovy ou comando KRE:',parent=self)
+        if s:self.start_process(shlex.split(s),cwd=root)
+    def start_process(self,args,cwd=None,debug=False):
+        active=self.debugproc if debug else self.proc
+        if active and active.poll() is None:raise StudioError('Já existe um processo deste tipo em curso.')
+        if not args:raise StudioError('Comando vazio.')
+        self.log('\n[Iniciar processo: '+Path(args[0]).name+']\n'); proc=subprocess.Popen(args,cwd=cwd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,bufsize=0)
+        if debug:self.debugproc=proc; self.input_target.set('JDB')
+        else:self.proc=proc; self.input_target.set('Processo')
+        def reader():
+            import codecs
+            decoder=codecs.getincrementaldecoder('utf-8')('replace')
+            while True:
+                data=proc.stdout.read(4096)
+                if not data:break
+                self.events.put(('log',decoder.decode(data)))
+            self.events.put(('log',decoder.decode(b'',final=True))); self.events.put(('exit',proc,proc.wait()))
+        threading.Thread(target=reader,daemon=True).start()
+    def attach_jdb(self):
+        port=simpledialog.askinteger('JDB','Porta JDWP de uma JVM local já iniciada com debug (não é porta ADB):',initialvalue=5005,minvalue=1,maxvalue=65535,parent=self)
+        if port:self.start_process(['jdb','-attach',f'127.0.0.1:{port}'],cwd=self.rootdir,debug=True); self.log('JDB: usa stop at pacote.Classe:linha, cont, next, step, locals, where.\n')
+    def send_breakpoints(self):
+        if not self.debugproc:raise StudioError('Liga JDB primeiro.')
+        for (_,line),cls in self.breakpoints.items():self.jdb(f'stop at {cls}:{line}')
+    def jdb(self,cmd):
+        if not self.debugproc:raise StudioError('Liga primeiro o JDB a uma JVM com JDWP.')
+        self.send(cmd,self.debugproc)
+    def breakpoint(self,line=None):
+        if not self.file or self.file.suffix!='.groovy':raise StudioError('Abre um ficheiro Groovy.')
+        line=line or int(self.editor.index('insert').split('.')[0]); key=(str(self.file),line)
+        if key in self.breakpoints:
+            cls=self.breakpoints.pop(key); cmd=f'clear {cls}:{line}'
+        else:
+            txt=self.editor.get('1.0','end-1c'); pm=re.search(r'^\s*package\s+([\w.]+)',txt,re.M); cm=re.search(r'\bclass\s+(\w+)',txt); default=((pm[1]+'.') if pm else '')+(cm[1] if cm else self.file.stem); cls=simpledialog.askstring('Breakpoint JVM','Classe compilada (nome qualificado):',initialvalue=default,parent=self)
+            if not cls:return
+            if not re.fullmatch(r'[\w.$]+',cls):raise StudioError('Nome de classe inválido.')
+            self.breakpoints[key]=cls; cmd=f'stop at {cls}:{line}'
+        self.draw_lines(); self.log('[Breakpoint local] '+cmd+'\n');
+        if self.debugproc:self.jdb(cmd)
+        else:self.log('Ainda não ativo na JVM. Liga JDB e envia o comando acima.\n')
+    def send(self,s,proc=None):
+        proc=proc or (self.debugproc if self.input_target.get()=='JDB' else self.proc)
+        if not proc or proc.poll() is not None:raise StudioError('Não há processo ativo.')
+        proc.stdin.write((s+'\n').encode()); proc.stdin.flush()
+    def send_command(self):
+        s=self.command.get();
+        if s:self.send(s); self.command.set('')
+    def stop_process(self):
+        for proc in (self.debugproc,self.proc):
+            if proc and proc.poll() is None:proc.terminate()
+    def close(self):
+        if not self.guard(self.ask_save):return
+        self.closing=True; self.stop_process(); self.destroy()
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser(); p.add_argument('--adb',default='adb'); args=p.parse_args(); Studio(args.adb).mainloop()
+    ap=argparse.ArgumentParser(); ap.add_argument('project',nargs='?'); ap.add_argument('--new',type=Path); ap.add_argument('--template',type=Path); ap.add_argument('--clone',action='store_true'); ap.add_argument('--validate',action='store_true'); args=ap.parse_args()
+    if args.new:
+        root=p.new_project(args.new,args.template,args.clone); print(root)
+    elif args.validate:
+        if not args.project:ap.error('--validate requer um projeto')
+        issues=p.validate(Path(args.project)); print('\n'.join(issues) if issues else 'Estrutura válida (sem compilação)'); raise SystemExit(bool(issues))
+    else:Studio(args.project).mainloop()

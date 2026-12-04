@@ -1,2 +1,2 @@
-Pillow>=10
-lxml>=5
+Pillow>=9
+lxml>=4.9
