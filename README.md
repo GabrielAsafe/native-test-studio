@@ -1,4 +1,4 @@
-# Native Test Studio — v0.5.4 MVP
+# Native Test Studio — v0.6 MVP
 
 Editor Python/Tkinter inspirado no IntelliJ. Trabalha diretamente nos ficheiros do projeto Katalon, mantendo a execução Android independente (Groovy JVM + Cucumber + ADB/XPath). Não requer KRE. As APIs ainda não suportadas não simulam sucessos. Esta versão não é uma substituição integral do runtime Katalon.
 
@@ -7,8 +7,8 @@ Editor Python/Tkinter inspirado no IntelliJ. Trabalha diretamente nos ficheiros 
 ```bash
 sudo dnf install android-tools python3 python3-pip python3-tkinter java-devel maven nodejs unzip
 cd ~/Downloads
-unzip -o katalon_native_studio_v053.zip -d native-v053
-cd native-v053/katalon_native_studio
+unzip -o katalon_native_studio_v06.zip -d native-v06
+cd native-v06/katalon_native_studio
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
@@ -24,6 +24,24 @@ A sincronização React utiliza o TypeScript instalado nas dependências do proj
 - Toolbar: seletor Configuração Run/Debug com caminho relativo completo do Test Case, Suite ou Feature, Run, Debug e Stop, sem comandos duplicados de projeto. F5 Run, F6 Debug. Os botões incluem os atalhos e a barra e consola identificam explicitamente o modo RUN ou DEBUG. RUN ignora os breakpoints, mesmo se guardados. O runner regista o modo e guarda-o no summary.json. Ctrl+S guardar, Ctrl+F procurar, Ctrl+G linha. O runner verifica o alvo, estrutura necessária e compilação antes de executar; não é necessário um botão de validação. O inspector apresenta correspondências XPath na última captura automaticamente.
 - Debug: clicar na margem do Groovy adiciona um breakpoint. Debug do Test Case inicia uma JVM local com JDWP e liga automaticamente o novo controlador JDI (`runtime/debug/DebugController.java`). Não é necessário iniciar JDB. O controlador regista breakpoints antes de retomar a JVM e emite eventos estruturados ao editor. Quando para, o editor navega para o ficheiro Groovy e marca a linha atual. Os separadores Variables e Frames mostram variáveis locais/campos acessíveis e pilha. Objetos são identificados por tipo e referência, sem executar `toString()` do teste. O mapeamento usa o package e os metadados SourceFile da JVM, incluindo classes/closures geradas, em vez de inferir o nome pela primeira declaração class. Os breakpoints são guardados por projeto em ~/.config/native-test-studio/breakpoints (ou XDG_CONFIG_HOME). Debug sem breakpoints não arranca. A JVM só é retomada após confirmar o número de registos. Breakpoints guardam números de linha; revê-os após alterar o código. Breakpoints sem bytecode são avisados quando não ligados; uma linha ligada pode não ser atingida. O código fica em modo leitura durante a execução para manter a correspondência entre fonte e bytecode.
 - Android Inspector: captura e hierarquia UIAutomator, hover com tooltip do testID/resource-id, seleção, cópia XPath, alias e criação `.rs`. Durante Run/Debug usa o mesmo dispositivo do runtime e atualiza o ecrã automaticamente. Durante um breakpoint, tenta capturar imagem e hierarquia coerentes e fixa essa captura para inspeção. Capturar permite atualizar manualmente; Resume/Step reativam a captura. Imagem e hierarquia são obtidas por ADB, não por streaming de vídeo.
+
+## Workspace dockável (0.6)
+
+- A disposição inicial mantém o telefone no painel direito, com altura independente da consola inferior. Redimensionar a consola por meio da divisória central não altera o tamanho da captura. Se moveres o Android para o mesmo grupo vertical da consola, ambos passam naturalmente a partilhar o espaço desse grupo.
+- Projeto, Editor, Android, Elementos, Console, Variables, Frames e Problems são painéis em separadores. Arrasta um separador para outro grupo de separadores, ou para a margem esquerda/direita/superior/inferior ou centro. Também podes clicar com o botão direito sobre um separador → **Ancorar em** e escolher uma das cinco zonas. As divisórias entre zonas permitem redimensioná-las.
+- Duplo clique no separador maximiza ou restaura o grupo. Botão direito → Recolher painel esconde o painel; o menu **View** volta a mostrá-lo. View → Repor disposição restaura o layout de origem.
+- A disposição é guardada quando fechas ou trocas de projeto, em `~/.config/native-test-studio/layouts` (ou `XDG_CONFIG_HOME`), sem alterar ficheiros do projeto. Os ficheiros de código continuam em separadores dentro do painel Editor. Não existem janelas flutuantes fora da janela principal nem divisões arbitrariamente aninhadas nesta versão.
+- A imagem e o hover estão no painel Android. XPath, ID, alias, guardar `.rs` e Testar ação estão no painel Elementos, que podes ancorar onde quiseres.
+
+## Análise de código (0.6)
+
+Por omissão, a análise é agendada aproximadamente 900 ms após a última edição. Utiliza uma cópia temporária do editor, incluindo alterações não guardadas, e corre em segundo plano; as fontes no disco não são alteradas. A análise pode demorar conforme a dimensão do projeto. A compilação normal de Run/Debug permanece igual à da v0.5.4. O painel Problems lista erros e avisos com ficheiro e linha; duplo clique navega até à linha. As linhas são também sublinhadas no editor. Abre o painel com View → Problems ou **Code → Verificar código (Ctrl+Alt+I)**. Code → Análise automática e Code → Verificar tipos Groovy (avisos) permitem desligar os respetivos passos.
+
+- Java: `javac --release 17 -proc:none` verifica sintaxe, tipos, argumentos e retornos. Os `.java` das pastas de fontes habituais são incluídos, assim como os da pasta do ficheiro Java atual. O classpath inclui o JDK, a API de compatibilidade e as dependências Maven quando previamente carregadas pela análise Groovy ou configuradas através de `NATIVE_ANALYSIS_CLASSPATH`. Não é um importador de projetos Maven/Gradle Java completos; a compilação conjunta Java/Groovy não está implementada.
+- Groovy: o compilador Groovy normal verifica sintaxe e resolução. O segundo passo utiliza `TypeChecked` só numa compilação de análise, sem modificar os testes ou forçar compilação estática durante a execução. Um visitante AST procura chamadas resolvíveis a métodos `void` usadas em condições, atribuições, argumentos ou retornos. Avisos de tipagem são consultivos: Groovy permite chamadas dinâmicas que um verificador estático não consegue resolver. Não são uma garantia de segurança de tipos em todos os caminhos de execução.
+- A análise Groovy utiliza os JARs já descarregados pelo runner através do Maven offline. Se ainda não existirem, corre um teste normal primeiro. Sem os JARs ou se a análise falhar, Problems apresenta o estado de indisponibilidade, em vez de apresentar sucesso. É possível fornecer um classpath com `NATIVE_ANALYSIS_CLASSPATH`.
+- Validação no Fedora (sem dispositivo): `NATIVE_GROOVY_TEST=1 python -m unittest -v test_docking_analysis.CompilerTests.test_real_groovy_type_and_void_advisory`. O teste exercita o compilador real, incluindo `if (tap())` quando `tap` devolve `void` e um argumento incompatível. As verificações Java, de interface e do parser de diagnósticos não precisam dos JARs Groovy.
+- CLI de diagnóstico: `python analysis_engine.py --project ~/Desktop/projetos/TAES/tests --file Include/scripts/groovy/repo/US3.groovy`. Produz JSON com os diagnósticos; `--no-types` desativa a verificação de tipos adicional.
 
 ## Pipeline de debug — Test Case → Feature → Groovy → Android
 

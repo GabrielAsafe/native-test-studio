@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Native Katalon workspace, Android inspector and independent MVP runtime."""
-import argparse, os, queue, re, shlex, subprocess, threading, traceback, sys, signal, time, shutil
+import argparse, os, queue, re, shlex, subprocess, threading, traceback, sys, signal, time, shutil, json
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
@@ -8,11 +8,13 @@ from PIL import ImageTk
 from lxml import etree
 from android import Device, adb_devices, StudioError, HierarchyBusy, validate_action, groovy_string, xpath_literal
 from capture import Capture, inspect_snapshot, same_frame, preferred_hit
-from debug_protocol import event as protocol_event, source_file, source_key, breakpoint_command, load_breakpoints, save_breakpoints
+from debug_protocol import event as protocol_event, source_file, source_key, breakpoint_command, load_breakpoints, save_breakpoints, breakpoint_store
 import project as p
 import object_sync as sync
+from docking import DockWorkspace
+from analysis_engine import Analyzer
 
-TEXT_EXT={'.groovy','.feature','.tc','.rs','.ts','.prj','.glbl','.xml','.json','.md','.txt','.properties','.py','.cjs','.js','.yaml','.yml','.gradle','.csv','.dat','.log','.sh','.ps1','.gitignore'}
+TEXT_EXT={'.java','.groovy','.feature','.tc','.rs','.ts','.prj','.glbl','.xml','.json','.md','.txt','.properties','.py','.cjs','.js','.yaml','.yml','.gradle','.csv','.dat','.log','.sh','.ps1','.gitignore'}
 BG='#161b22'; FG='#e6edf3'
 
 class Studio(tk.Tk):
@@ -20,7 +22,8 @@ class Studio(tk.Tk):
         super().__init__(); self.title('Native Test Studio · Katalon workspace'); self.geometry('1500x900'); self.minsize(1000,650)
         self.rootdir=None; self.file=None; self.original=None; self.original_text=''; self.device=None; self.img=None; self.hierarchy=None; self.photo=None; self.node=None; self.selected_node=None; self.rect=None; self.scale=1; self.offset=(0,0); self.busy=False; self.proc=None; self.debugproc=None; self.events=queue.Queue(); self.breakpoints={}; self.closing=False; self.sync_fingerprint=None; self.sync_process=None; self.debug_port=None; self.debug_attaching=False; self.debug_log_tail=''; self.sync_start_fingerprint=None; self.open_tabs=[]; self.tab_positions={}
         self.capture_epoch=0; self.capture_tasks={}; self.next_screen=0; self.next_tree=0; self.frame_time=0; self.debug_state='idle'; self.debug_location=None; self.pause_capture_pending=False; self.active_target=None; self.run_target=None; self.hover_point=None; self.debug_ended=False; self.keyword_active=False; self.active_xpath=''; self.action_overlay=None; self.pause_frozen=False; self.pause_deadline=0; self.debug_buttons=[]; self.debug_armed=False
-        self.style=ttk.Style(self); self.style.theme_use('clam'); self.style.configure('Treeview',background='#202832',foreground=FG,fieldbackground='#202832',rowheight=24); self.style.map('Treeview',background=[('selected','#365b83')]); self.style.configure('TButton',padding=5,background='#343b45',foreground=FG); self.style.map('TButton',background=[('active','#46505e')]); self.style.configure('TFrame',background='#25282e'); self.style.configure('TLabel',background='#25282e',foreground=FG); self.style.configure('TCheckbutton',background='#25282e',foreground=FG); self.style.configure('TPanedwindow',background='#343b45'); self.style.configure('TCombobox',fieldbackground='#303640',foreground=FG); self.configure(bg='#25282e')
+        self.analyzer=Analyzer();self.analysis_running=False;self.analysis_job=None;self.analysis_token=0;self.analysis_pending=False;self.analysis_last=None;self.analysis_problems=[];self.analysis_root=None;self.analysis_live=tk.BooleanVar(value=True);self.analysis_types=tk.BooleanVar(value=True)
+        self.style=ttk.Style(self); self.style.theme_use('clam'); self.style.configure('Treeview',background='#202832',foreground=FG,fieldbackground='#202832',rowheight=24); self.style.map('Treeview',background=[('selected','#365b83')]); self.style.configure('TButton',padding=5,background='#343b45',foreground=FG); self.style.map('TButton',background=[('active','#46505e')]); self.style.configure('TFrame',background='#25282e'); self.style.configure('TLabel',background='#25282e',foreground=FG); self.style.configure('TCheckbutton',background='#25282e',foreground=FG); self.style.configure('TPanedwindow',background='#343b45'); self.style.configure('TCombobox',fieldbackground='#303640',foreground=FG); self.configure(bg='#25282e');self.style.configure('TNotebook',background='#25282e',borderwidth=0);self.style.configure('TNotebook.Tab',background='#303640',foreground='#bfc9d7',padding=(11,6));self.style.map('TNotebook.Tab',background=[('selected','#1d2633'),('active','#404a59')],foreground=[('selected',FG)])
         self.build(); self.bind('<F5>',lambda e:self.launch_shortcut(False)); self.bind('<F6>',lambda e:self.launch_shortcut(True)); self.protocol('WM_DELETE_WINDOW',self.close); self.after(80,self.poll); self.after(250,self.auto_refresh); self.after(5000,self.auto_sync_tick); self.after(350,lambda:self.list_devices() if not self.busy and not self.proc else None)
         if root: self.open_project(Path(root))
     def launch_shortcut(self,debug):
@@ -43,24 +46,25 @@ class Studio(tk.Tk):
         self.launch_run_button=ttk.Button(bar,text='▶ Run (F5)',command=lambda:self.guard(lambda:self.run_native(debug=False)));self.launch_run_button.pack(side='right',padx=2,pady=2)
         self.launch_mode=tk.StringVar(value='Sem execução');ttk.Label(bar,textvariable=self.launch_mode).pack(side='right',padx=6)
         self.status=tk.StringVar(value='Abre ou cria um projeto Katalon.'); ttk.Label(self,textvariable=self.status,anchor='w').pack(side='bottom',fill='x')
-        outer=ttk.Panedwindow(self,orient='vertical'); outer.pack(fill='both',expand=True)
-        main=ttk.Panedwindow(outer,orient='horizontal'); outer.add(main,weight=5)
-        left=ttk.Frame(main,width=270); main.add(left,weight=1); ttk.Label(left,text='PROJETO NATIVO').pack(anchor='w',padx=5,pady=4)
+        view=tk.Menu(menu,tearoff=False);menu.add_cascade(label='View',menu=view)
+        self.dock=DockWorkspace(self,view);self.dock.pack(fill='both',expand=True)
+        left=self.dock.panel('project','Projeto','left',width=270); ttk.Label(left,text='PROJETO NATIVO').pack(anchor='w',padx=5,pady=4)
         self.tree=ttk.Treeview(left,show='tree'); sb=ttk.Scrollbar(left,orient='vertical',command=self.tree.yview); self.tree.configure(yscrollcommand=sb.set); sb.pack(side='right',fill='y'); self.tree.pack(fill='both',expand=True); self.tree.bind('<<TreeviewOpen>>',self.expand); self.tree.bind('<Double-1>',lambda e:self.guard(self.open_selected)); self.tree.bind('<ButtonRelease-1>',self.tree_selected); self.tree.bind('<KeyRelease-Up>',self.tree_selected); self.tree.bind('<KeyRelease-Down>',self.tree_selected); self.paths={}
         self.tree.bind('<Button-3>',self.run_context)
-        middle=ttk.Frame(main,width=700); main.add(middle,weight=4); self.filelabel=tk.StringVar(value='Nenhum ficheiro aberto'); self.tabbar=ttk.Frame(middle);self.tabbar.pack(fill='x');ttk.Label(middle,textvariable=self.filelabel).pack(anchor='w',padx=4,pady=2)
+        middle=self.dock.panel('editor','Editor','center',width=700); self.filelabel=tk.StringVar(value='Nenhum ficheiro aberto'); self.tabbar=ttk.Frame(middle);self.tabbar.pack(fill='x');ttk.Label(middle,textvariable=self.filelabel).pack(anchor='w',padx=4,pady=2)
         ed=ttk.Frame(middle); ed.pack(fill='both',expand=True); self.lines=tk.Canvas(ed,width=58,background='#222b36',highlightthickness=0); self.lines.pack(side='left',fill='y'); self.lines.bind('<Button-1>',lambda e:self.guard(lambda:self.breakpoint(int(self.editor.index('@0,'+str(e.y)).split('.')[0]))))
         self.editor=tk.Text(ed,undo=True,wrap='none',font=('DejaVu Sans Mono',11),bg=BG,fg=FG,insertbackground='white',selectbackground='#365b83',tabs=('4c',)); self.editor.pack(side='left',fill='both',expand=True)
         y=ttk.Scrollbar(ed,command=self.editor.yview); y.pack(side='right',fill='y'); self.editor.configure(yscrollcommand=lambda a,b:(y.set(a,b),self.draw_lines())); x=ttk.Scrollbar(middle,orient='horizontal',command=self.editor.xview); x.pack(fill='x'); self.editor.configure(xscrollcommand=x.set)
         self.editor.bind('<<Modified>>',self.modified); self.editor.bind('<Configure>',lambda e:self.draw_lines()); self.editor.bind('<KeyRelease>',lambda e:self.draw_lines()); self.editor.bind('<MouseWheel>',lambda e:self.after_idle(self.draw_lines)); self.editor.bind('<Button-4>',lambda e:self.after_idle(self.draw_lines)); self.editor.bind('<Button-5>',lambda e:self.after_idle(self.draw_lines))
         for tag,color in [('keyword','#ff9bce'),('string','#a5d6a7'),('comment','#8392a5'),('annotation','#d2a8ff'),('search','#f3be57')]: self.editor.tag_configure(tag,foreground=color)
         self.editor.tag_configure('debugline',background='#304a67'); self.editor.tag_lower('debugline')
-        right=ttk.Frame(main,width=440); main.add(right,weight=2); top=ttk.Frame(right); top.pack(fill='x'); self.serial=tk.StringVar(); self.devices=ttk.Combobox(top,textvariable=self.serial,state='readonly',width=22); self.devices.pack(side='left',fill='x',expand=True); self.button(top,'ADB',self.list_devices); self.button(top,'Ligar',self.connect)
+        right=self.dock.panel('android','Android','right',width=440); top=ttk.Frame(right); top.pack(fill='x'); self.serial=tk.StringVar(); self.devices=ttk.Combobox(top,textvariable=self.serial,state='readonly',width=22); self.devices.pack(side='left',fill='x',expand=True); self.button(top,'ADB',self.list_devices); self.button(top,'Ligar',self.connect)
         buttons=ttk.Frame(right); buttons.pack(fill='x'); self.button(buttons,'Capturar',self.capture); self.button(buttons,'Voltar',lambda:self.device_action(lambda d:d.key(4))); self.button(buttons,'↑',lambda:self.device_action(lambda d:d.swipe('up'))); self.button(buttons,'↓',lambda:self.device_action(lambda d:d.swipe('down'))); self.live=tk.BooleanVar(value=True); ttk.Checkbutton(buttons,text='Auto',variable=self.live).pack(side='left'); self.control=tk.BooleanVar(); ttk.Checkbutton(buttons,text='Clique envia tap',variable=self.control).pack(side='left')
         self.mobile_action_label=tk.StringVar(value='');ttk.Label(right,textvariable=self.mobile_action_label,wraplength=390).pack(fill='x',padx=4)
         self.capture_label=tk.StringVar(value='Sem dispositivo ligado'); ttk.Label(right,textvariable=self.capture_label,wraplength=390).pack(fill='x',padx=4)
         self.canvas=tk.Canvas(right,bg='#11161d',height=350,highlightthickness=0); self.canvas.pack(fill='both',expand=True); self.canvas.bind('<Configure>',lambda e:(self.render(),self.refresh_hover())); self.canvas.bind('<Motion>',self.hover); self.canvas.bind('<Button-1>',self.select_node); self.canvas.bind('<Leave>',lambda e:self.clear_hover())
         self.inspect=tk.StringVar(value='Passa o rato sobre o ecrã. Clica para fixar.'); ttk.Label(right,textvariable=self.inspect,wraplength=415,justify='left').pack(fill='x',padx=4,pady=4)
+        right=self.dock.panel('elements','Elementos','right')
         self.package=tk.StringVar(value=''); self.xp=tk.StringVar(); self.testid=tk.StringVar(); self.value=tk.StringVar(); self.action=tk.StringVar(value='tap'); self.xp.trace_add('write',lambda *_:self.after_idle(self.update_xpath_matches)); self.match_label=tk.StringVar(value='');self.alias_value=tk.StringVar(value='');
         for title,var in [('Package',self.package),('testID',self.testid),('XPath',self.xp),('Valor',self.value)]:
             row=ttk.Frame(right); row.pack(fill='x',padx=3,pady=1); ttk.Label(row,text=title,width=9).pack(side='left'); ttk.Entry(row,textvariable=var).pack(side='left',fill='x',expand=True)
@@ -68,14 +72,19 @@ class Studio(tk.Tk):
         aliasrow=ttk.Frame(right);aliasrow.pack(fill='x',padx=3);ttk.Label(aliasrow,text='Alias',width=9).pack(side='left');ttk.Entry(aliasrow,textvariable=self.alias_value,state='readonly').pack(side='left',fill='x',expand=True);self.button(aliasrow,'Copiar',self.copy_inspector_alias)
         r=ttk.Frame(right); r.pack(fill='x'); self.button(r,'Gerar XPath',self.generate_xpath); self.button(r,'Copiar',lambda:self.copy(self.xp.get())); self.button(r,'Guardar .rs',self.save_object)
         r=ttk.Frame(right); r.pack(fill='x'); ttk.Combobox(r,textvariable=self.action,state='readonly',values=['tap','set text','verify visible','verify absent','long press','scroll and tap','scroll down','scroll up','back','wait','launch'],width=15).pack(side='left'); self.button(r,'Testar ação',self.test_action); self.button(r,'Inserir Groovy',self.insert_groovy)
-        console=ttk.Frame(outer); outer.add(console,weight=1); cb=ttk.Frame(console); cb.pack(fill='x'); ttk.Label(cb,text='RUN / DEBUG').pack(side='left'); self.button(cb,'Limpar',lambda:self.console.delete('1.0','end')); self.input_target=tk.StringVar(value='Processo'); self.debug_controls=ttk.Frame(cb); self.debug_controls.pack(side='left'); self.debug_controls.pack_forget();
+        console=self.dock.panel('console','Console','bottom'); cb=ttk.Frame(self); cb.pack(fill='x',before=self.dock); ttk.Label(cb,text='RUN / DEBUG').pack(side='left'); self.button(cb,'Limpar',lambda:self.console.delete('1.0','end')); self.input_target=tk.StringVar(value='Processo'); self.debug_controls=ttk.Frame(cb); self.debug_controls.pack(side='left'); self.debug_controls.pack_forget();
         self.debug_status=tk.StringVar(value='Idle');ttk.Label(cb,textvariable=self.debug_status).pack(side='left',padx=6)
         for name,cmd in [('Resume','cont'),('Step Into','step'),('Step Over','next'),('Step Out','out'),('Locals','locals'),('Stack','where')]:
             button=ttk.Button(self.debug_controls,text=name,command=lambda c=cmd:self.guard(lambda:self.jdb(c)),state='disabled');button.pack(side='left',padx=2,pady=2);self.debug_buttons.append(button)
-        tabs=ttk.Notebook(console);tabs.pack(fill='both',expand=True)
-        self.console=tk.Text(tabs,height=8,bg='#10161d',fg='#d6e0e9',font=('DejaVu Sans Mono',10),wrap='word');tabs.add(self.console,text='Console');self.console.bind('<Double-1>',lambda e:self.guard(lambda:self.open_log_source(e)))
-        self.variables=tk.Text(tabs,height=8,bg='#10161d',fg='#d6e0e9',font=('DejaVu Sans Mono',10),state='disabled');tabs.add(self.variables,text='Variables')
-        self.stack_view=tk.Text(tabs,height=8,bg='#10161d',fg='#d6e0e9',font=('DejaVu Sans Mono',10),state='disabled');tabs.add(self.stack_view,text='Frames')
+        self.console=tk.Text(console,height=8,bg='#10161d',fg='#d6e0e9',font=('DejaVu Sans Mono',10),wrap='word');self.console.pack(fill='both',expand=True);self.console.bind('<Double-1>',lambda e:self.guard(lambda:self.open_log_source(e)))
+        variables=self.dock.panel('variables','Variables','bottom');self.variables=tk.Text(variables,height=8,bg='#10161d',fg='#d6e0e9',font=('DejaVu Sans Mono',10),state='disabled');self.variables.pack(fill='both',expand=True)
+        frames=self.dock.panel('frames','Frames','bottom');self.stack_view=tk.Text(frames,height=8,bg='#10161d',fg='#d6e0e9',font=('DejaVu Sans Mono',10),state='disabled');self.stack_view.pack(fill='both',expand=True)
+        problems=self.dock.panel('problems','Problems','bottom'); pc=ttk.Frame(problems);pc.pack(fill='x');self.analysis_status=tk.StringVar(value='Abre um ficheiro Groovy ou Java.');ttk.Label(pc,textvariable=self.analysis_status,wraplength=650).pack(side='left',fill='x',expand=True);self.button(pc,'Verificar agora',self.check_code,side='right')
+        self.problem_tree=ttk.Treeview(problems,columns=('severity','file','line','message'),show='headings',selectmode='browse');self.problem_rows={}
+        for name,label,width in [('severity','Nível',85),('file','Ficheiro',210),('line','Linha',55),('message','Descrição',530)]:self.problem_tree.heading(name,text=label);self.problem_tree.column(name,width=width,stretch=name=='message')
+        self.problem_tree.tag_configure('error',foreground='#ff8787');self.problem_tree.tag_configure('warning',foreground='#e5c07b');scroll=ttk.Scrollbar(problems,orient='vertical',command=self.problem_tree.yview);scroll.pack(side='right',fill='y');self.problem_tree.configure(yscrollcommand=scroll.set);self.problem_tree.pack(fill='both',expand=True);self.problem_tree.bind('<Double-1>',lambda e:self.guard(self.open_problem));self.problem_tree.bind('<Return>',lambda e:self.guard(self.open_problem))
+        code=tk.Menu(menu,tearoff=False);menu.add_cascade(label='Code',menu=code);code.add_command(label='Verificar código (Ctrl+Alt+I)',command=self.check_code);code.add_checkbutton(label='Análise automática',variable=self.analysis_live,command=self.analysis_settings);code.add_checkbutton(label='Verificar tipos Groovy (avisos)',variable=self.analysis_types,command=self.analysis_settings)
+        self.bind('<Control-Alt-i>',lambda e:(self.check_code(),'break')[-1]);self.editor.tag_configure('analysis_error',underline=True,foreground='#ff8787');self.editor.tag_configure('analysis_warning',underline=True,foreground='#e5c07b');self.after_idle(self.dock.default_sizes)
         self.bind('<Control-s>',lambda e:(self.guard(self.save),'break')[-1]); self.bind('<Control-f>',lambda e:(self.guard(self.find_text),'break')[-1]); self.bind('<Control-o>',lambda e:(self.guard(self.choose_project),'break')[-1]); self.bind('<Control-g>',lambda e:(self.guard(self.goto),'break')[-1]); self.editor.bind('<Control-f>',lambda e:(self.guard(self.find_text),'break')[-1]);self.editor.bind('<Control-g>',lambda e:(self.guard(self.goto),'break')[-1]);
         for key,cmd in [('<F7>','step'),('<F8>','next'),('<Shift-F8>','out'),('<F9>','cont')]:self.bind(key,lambda e,c=cmd:self.guard(lambda:self.jdb(c)))
     def open_log_source(self,e):
@@ -105,10 +114,23 @@ class Studio(tk.Tk):
         p.descriptor(path)
         if self.proc or self.sync_process:raise StudioError('Termina a execução/sincronização antes de trocar de projeto.')
         if not self.ask_save():return
-        self.rootdir=path.resolve(); self.breakpoints={}; self.run_target=None; self.run_label.set('')
+        self.save_layout();self.rootdir=path.resolve(); self.load_layout();self.analysis_token+=1;self.analysis_last=None;self.analysis_problems=[];self.refresh_problems();self.breakpoints={}; self.run_target=None; self.run_label.set('')
         try:self.breakpoints=load_breakpoints(self.rootdir)
         except (OSError,ValueError,TypeError,KeyError) as e:self.log('[Debug] Não foi possível carregar breakpoints: '+str(e)+'\n')
         self.log(f'[Debug] {len(self.breakpoints)} breakpoints locais carregados.\n'); self.package.set('');self.alias_value.set('');self.open_tabs=[];self.tab_positions={};self.render_tabs(); self.file=None; self.original=None; self.original_text=''; self.editor.delete('1.0','end'); self.editor.edit_reset(); self.filelabel.set('Nenhum ficheiro aberto'); self.title('Native Test Studio · '+str(self.rootdir)); self.refresh_tree(); self.status.set(str(self.rootdir)); self.sync_fingerprint=None; self.after(100,lambda:self.guard(self.maybe_setup_sync))
+    def layout_path(self):
+        store=breakpoint_store(self.rootdir);return store.parent.parent/'layouts'/store.name
+    def save_layout(self):
+        if not self.rootdir:return
+        try:p.atomic(self.layout_path(),json.dumps(self.dock.layout(),ensure_ascii=False,indent=2))
+        except (OSError,ValueError,TypeError) as e:self.log('[Layout] '+str(e)+'\n')
+    def load_layout(self):
+        if not self.rootdir:return
+        try:
+            path=self.layout_path()
+            if path.exists():self.dock.apply_layout(json.loads(path.read_text(encoding='utf-8')))
+            else:self.dock.reset()
+        except (OSError,ValueError,TypeError,tk.TclError) as e:self.dock.reset();self.log('[Layout] Disposição reposta: '+str(e)+'\n')
     def new(self,template,copy=False):
         src=None
         if template:
@@ -162,15 +184,16 @@ class Studio(tk.Tk):
             self.file=None;self.original=None;self.original_text='';self.editor.configure(state='normal');self.editor.delete('1.0','end');self.editor.configure(state='disabled' if self.proc else 'normal');self.filelabel.set('Nenhum ficheiro aberto')
         self.open_tabs.remove(path);self.tab_positions.pop(path,None);self.render_tabs()
         if self.file is None and self.open_tabs:self.open_file(self.open_tabs[-1])
+        else:self.schedule_analysis()
     def open_file(self,path):
-        if self.file==path:return
+        if self.file==path:self.dock.show('editor');return
         if not self.ask_save():return
         if self.file:self.tab_positions[self.file]=self.editor.index('insert')
         path=p.inside(self.require_project(),Path(path).relative_to(self.rootdir)); raw=path.read_bytes()
         if len(raw)>5_000_000 or b'\x00' in raw:raise StudioError('Ficheiro binário ou demasiado grande.')
         text=raw.decode('utf-8-sig'); self.file=path; self.original=raw; self.original_text=text.replace('\r\n','\n').replace('\r','\n'); self.editor.configure(state='normal'); self.editor.delete('1.0','end'); self.editor.insert('1.0',self.original_text); self.editor.edit_reset(); self.editor.edit_modified(False); self.modified(); self.highlight(); self.editor.configure(state='disabled' if self.proc else 'normal'); self.mark_debug_line(); self.draw_lines()
         if path not in self.open_tabs:self.open_tabs.append(path)
-        self.render_tabs(); self.editor.mark_set('insert',self.tab_positions.get(path,'1.0'));self.editor.see('insert'); self.run_label.set(path.name)
+        self.render_tabs(); self.editor.mark_set('insert',self.tab_positions.get(path,'1.0'));self.editor.see('insert'); self.dock.show('editor');self.schedule_analysis()
         item=next((i for i,v in self.paths.items() if v==path),None)
         if item:self.tree.focus(item);self.tree.selection_set(item)
         else:self.tree.focus('');self.tree.selection_remove(self.tree.selection())
@@ -186,10 +209,11 @@ class Studio(tk.Tk):
         self.editor.edit_modified(False); self.after_idle(self.draw_lines)
         if getattr(self,'highlight_id',None):self.after_cancel(self.highlight_id)
         self.highlight_id=self.after(200,self.highlight)
+        self.schedule_analysis()
     def highlight(self):
         self.highlight_id=None
         for tag in ('keyword','string','comment','annotation'):self.editor.tag_remove(tag,'1.0','end')
-        if not self.file or self.file.suffix not in ('.groovy','.feature','.py'):return
+        if not self.file or self.file.suffix not in ('.groovy','.java','.feature','.py'):return
         s=self.editor.get('1.0','end-1c'); pattern=r'(?P<comment>//[^\n]*|^\s*#[^\n]*)|(?P<string>"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\')|(?P<annotation>@\w+)|(?P<keyword>\b(?:package|import|class|def|void|public|private|static|new|if|else|for|while|return|try|catch|finally|throw|assert|true|false|null|Given|When|Then|And|But|Feature|Scenario|Background|Examples|Rule)\b)'
         for m in re.finditer(pattern,s,re.M):self.editor.tag_add(m.lastgroup,f'1.0+{m.start()}c',f'1.0+{m.end()}c')
     def draw_lines(self):
@@ -198,11 +222,68 @@ class Studio(tk.Tk):
             d=self.editor.dlineinfo(i)
             if d is None:break
             y=d[1]+d[3]/2; n=int(i.split('.')[0]); self.lines.create_text(48,y,text=str(n),fill='#a8b3c5',anchor='e',font=('DejaVu Sans Mono',10))
+            if any(q.path==str(self.file) and q.line==n for q in self.analysis_problems):self.lines.create_text(35,y,text='!',fill='#e5c07b',font=('DejaVu Sans Mono',10,'bold'))
             if (str(self.file),n) in self.breakpoints:self.lines.create_oval(5,y-5,15,y+5,fill='#ef5350',outline='')
             if self.debug_location and self.debug_location==(self.file,n):self.lines.create_polygon(21,y-6,21,y+6,30,y,fill='#79b8ff',outline='')
             nxt=self.editor.index(f'{i}+1line');
             if nxt==i or self.editor.compare(nxt,'>=','end'):break
             i=nxt
+    def analysis_settings(self):
+        self.analysis_token+=1;self.analysis_last=None
+        if self.analysis_live.get():self.schedule_analysis()
+        else:
+            if self.analysis_job:self.after_cancel(self.analysis_job);self.analysis_job=None
+            self.analysis_status.set('Análise automática desativada. Code → Verificar código.')
+    def schedule_analysis(self,force=False):
+        if not hasattr(self,'analysis_status'):return
+        if not force and not self.analysis_live.get():return
+        if not self.file or self.file.suffix not in ('.groovy','.java') or not self.rootdir:
+            if self.analysis_job:self.after_cancel(self.analysis_job);self.analysis_job=None
+            self.analysis_token+=1;self.analysis_last=None;self.analysis_problems=[];self.refresh_problems();self.analysis_status.set('Abre um ficheiro Groovy ou Java.');return
+        snapshot=(str(self.rootdir),str(self.file),self.editor.get('1.0','end-1c'),self.analysis_types.get())
+        if not force and snapshot==self.analysis_last:return
+        if self.analysis_job:self.after_cancel(self.analysis_job);self.analysis_job=None
+        self.analysis_last=snapshot;self.analysis_token+=1;self.analysis_problems=[];self.refresh_problems();self.analysis_status.set('Análise pendente…')
+        self.analysis_job=self.after(0 if force else 900,lambda:self.start_analysis(force))
+    def check_code(self):
+        self.dock.show('problems');self.schedule_analysis(force=True)
+    def start_analysis(self,force=False):
+        self.analysis_job=None
+        if self.proc or self.sync_process:
+            self.analysis_job=self.after(1200,lambda:self.start_analysis(force));return
+        if self.analysis_running:
+            self.analysis_pending=True;return
+        if not self.analysis_last or not self.file or (not force and not self.analysis_live.get()):return
+        root,path,text,strict=self.analysis_last;token=self.analysis_token;self.analysis_running=True;self.analysis_pending=False;self.analysis_status.set('A analisar com o compilador…')
+        analyzer=self.analyzer;events=self.events
+        def run():
+            try:result=analyzer.analyze(root,path,text,strict)
+            except Exception as exc:result=([],'Análise falhou: '+str(exc))
+            events.put(('analysis',token,*result))
+        threading.Thread(target=run,daemon=True).start()
+    def analysis_finished(self,token,problems,status):
+        self.analysis_running=False
+        if token==self.analysis_token:
+            self.analysis_problems=problems;self.refresh_problems();errors=sum(q.severity=='error' for q in problems);warnings=len(problems)-errors
+            self.analysis_status.set((f'{errors} erros · {warnings} avisos — ' if problems or 'concluída' in status.lower() else '')+status)
+        if self.analysis_pending:
+            self.analysis_pending=False
+            if self.analysis_last and not self.analysis_job:self.start_analysis(force=True)
+    def refresh_problems(self):
+        if not hasattr(self,'problem_tree'):return
+        self.problem_tree.delete(*self.problem_tree.get_children());self.problem_rows={}
+        for tag in ('analysis_error','analysis_warning'):self.editor.tag_remove(tag,'1.0','end')
+        for q in self.analysis_problems:
+            try:name=Path(q.path).relative_to(self.rootdir).as_posix()
+            except (ValueError,TypeError):name=q.path
+            item=self.problem_tree.insert('','end',values=('Erro' if q.severity=='error' else 'Aviso',name,q.line,q.message+' ['+q.source+']'),tags=(q.severity,));self.problem_rows[item]=q
+            if q.path==str(self.file) and q.line>0:self.editor.tag_add('analysis_'+q.severity,f'{q.line}.0',f'{q.line}.end')
+        self.draw_lines()
+    def open_problem(self):
+        selected=self.problem_tree.selection()
+        if not selected:return
+        q=self.problem_rows[selected[0]];self.open_file(Path(q.path))
+        self.editor.mark_set('insert',f'{q.line}.{max(0,q.column-1)}');self.editor.see('insert');self.editor.focus_set()
     def goto(self):
         n=simpledialog.askinteger('Linha','Número de linha:',minvalue=1,parent=self)
         if n:self.editor.mark_set('insert',f'{n}.0'); self.editor.see('insert'); self.editor.focus_set()
@@ -261,6 +342,7 @@ class Studio(tk.Tk):
                 if kind=='done':self.busy=False; self.guard(lambda:ev[1](ev[2]))
                 elif kind=='error':self.busy=False; self.status.set(ev[1]); self.log('ANDROID: '+ev[1]+'\n')
                 elif kind=='capture':self.capture_result(*ev[1:])
+                elif kind=='analysis':self.analysis_finished(*ev[1:])
                 elif kind=='log':
                     line,source=ev[1:]
                     if source is self.debugproc:
@@ -291,7 +373,7 @@ class Studio(tk.Tk):
                             except OSError:self.sync_fingerprint=None
                     if self.proc is ev[1]:
                         self.proc=None;self.debug_port=None;self.debug_attaching=False;self.debug_state='idle';self.update_debug_buttons();self.pause_capture_pending=False;self.debug_location=None;self.active_target=None;self.keyword_active=False;self.active_xpath='';self.devices.configure(state='readonly');self.run_picker.configure(state='readonly');self.launch_run_button.configure(state='normal');self.launch_debug_button.configure(state='normal');self.launch_mode.set('Sem execução');self.refresh_run_targets()
-                        self.debug_status.set('Terminado' if ev[2]==0 else 'Falhou / interrompido');self.mark_debug_line();self.editor.configure(state='normal');self.invalidate_capture();self.request_capture('tree')
+                        self.debug_status.set('Terminado' if ev[2]==0 else 'Falhou / interrompido');self.mark_debug_line();self.editor.configure(state='normal');self.invalidate_capture();self.request_capture('tree');self.schedule_analysis()
                         if self.debugproc and self.debugproc.poll() is None:
                             try:os.killpg(self.debugproc.pid,signal.SIGTERM)
                             except ProcessLookupError:pass
@@ -612,7 +694,7 @@ class Studio(tk.Tk):
             self.debug_port=None;self.debug_attaching=False
         mode='DEBUG' if debug else 'RUN'
         self.active_target=path;self.debug_state='starting' if debug else 'running';self.update_debug_buttons();self.launch_mode.set(mode+' · ativo');self.debug_status.set(mode+' · A compilar…');self.debug_location=None;self.mark_debug_line();self.clear_debug_panels()
-        self.log(f'\n[Native MVP 0.5.4 · {mode} · {kind} · {path.relative_to(root)}]\n')
+        self.log(f'\n[Native MVP 0.6 · {mode} · {kind} · {path.relative_to(root)}]\n')
         if debug:self.log(f'[DEBUG] {len(self.breakpoints)} breakpoint(s) locais; JDWP ativado na porta {self.debug_port}.\n')
         elif self.breakpoints:self.log(f'[RUN] {len(self.breakpoints)} breakpoint(s) serão ignorados. Para parar no código, usa Debug (F6).\n')
         self.keyword_active=False;self.active_xpath='';self.mobile_action_label.set('');self.start_process(cmd,cwd=root);self.editor.configure(state='disabled');self.devices.configure(state='disabled');self.run_picker.configure(state='disabled');self.launch_run_button.configure(state='disabled');self.launch_debug_button.configure(state='disabled');self.invalidate_capture()
@@ -742,7 +824,9 @@ class Studio(tk.Tk):
                 except ProcessLookupError: pass
     def close(self):
         if not self.guard(self.ask_save):return
-        self.closing=True; self.stop_process(); self.destroy()
+        self.save_layout();self.closing=True; self.stop_process();
+        if not self.analysis_running:self.analyzer.close()
+        self.destroy()
 
 if __name__=='__main__':
     ap=argparse.ArgumentParser(); ap.add_argument('project',nargs='?'); ap.add_argument('--new',type=Path); ap.add_argument('--template',type=Path); ap.add_argument('--clone',action='store_true'); ap.add_argument('--validate',action='store_true'); args=ap.parse_args()
