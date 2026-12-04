@@ -118,6 +118,26 @@ public class CompatHarness {
         env=dict(os.environ,NATIVE_PYTHON=sys.executable,NATIVE_BRIDGE=str(runner.RUNTIME/'bridge.py'),NATIVE_ADB=str(self.adb),NATIVE_SERIAL='fake',NATIVE_PROJECT=str(self.root),FAKE_LOG=str(self.log))
         r=subprocess.run(['java','-cp',str(self.classes),'nativebridge.RunMain','script','CompatHarness'],env=env,capture_output=True,text=True,timeout=25)
         self.assertEqual(r.returncode,0,r.stdout+r.stderr);self.assertIn('compat-ok',r.stdout);self.assertIn('shell input tap 10 20',self.log.read_text())
+    def test_generated_testcase_imports(self):
+        # Compile and load all three types reported by the real TC18_US3 log.
+        src=self.base/'GeneratedImports.java'
+        src.write_text('''import com.kms.katalon.core.llm.keyword.LlmKeywords;
+import com.kms.katalon.core.testng.keyword.TestNGBuiltinKeywords;
+import com.kms.katalon.core.windows.keyword.WindowsBuiltinKeywords;
+public class GeneratedImports {
+ public static void main(String[] args) throws Exception {
+  for (Class<?> type : new Class<?>[]{LlmKeywords.class, TestNGBuiltinKeywords.class, WindowsBuiltinKeywords.class}) {
+   try { type.getConstructor().newInstance(); throw new AssertionError("Unexpected success"); }
+   catch(java.lang.reflect.InvocationTargetException e) {
+    if (!(e.getCause() instanceof UnsupportedOperationException)) throw e;
+   }
+  }
+  System.out.println("imports-ok");
+ }
+}''',encoding='utf-8')
+        subprocess.run(['javac','-cp',str(self.classes),'-d',str(self.classes),str(src)],check=True)
+        r=subprocess.run(['java','-cp',str(self.classes),'GeneratedImports'],capture_output=True,text=True,timeout=15)
+        self.assertEqual(r.returncode,0,r.stdout+r.stderr);self.assertIn('imports-ok',r.stdout)
     def test_continue_failure_sets_exit_code(self):
         r=subprocess.run(['java','-cp',str(self.classes),'nativebridge.RunMain','script','FailHarness'],capture_output=True,text=True);self.assertEqual(r.returncode,1);self.assertIn('continued',r.stdout)
 if __name__=='__main__':unittest.main()

@@ -117,3 +117,10 @@ python runner.py --project ~/Desktop/projetos/TAES/tests \
 ```
 
 Não modifica o Groovy original do projeto. Ainda não foi possível validar Groovy/Cucumber com os JARs Maven nem executar no dispositivo físico neste ambiente. Os 26 testes automatizados locais passaram, incluindo a chamada Java → Python → ADB simulado com locators legados, propriedades e falhas explícitas de factories.
+
+## Atualização 0.3.2 — imports automáticos de Test Case
+
+- Reconhece os imports `LlmKeywords`, `TestNGBuiltinKeywords` e `WindowsBuiltinKeywords` observados no Katalon 11.5.
+- São classes de compatibilidade de import, não implementações de LLM, TestNG ou Windows. A instanciação falha explicitamente; não existem keywords fictícios.
+- O código Groovy dos testes não é modificado.
+- Inclui teste de regressão que compila, carrega e verifica a falha explícita das três classes Java. A execução Groovy/Cucumber com os ficheiros reais do utilizador ainda necessita de validação.

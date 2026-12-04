@@ -315,7 +315,7 @@ class Studio(tk.Tk):
             port=simpledialog.askinteger('Debug JVM','Porta local JDWP:',initialvalue=5005,minvalue=1024,maxvalue=65535,parent=self)
             if not port:return
             cmd+=['--debug','--port',str(port)]
-        self.log(f'\n[Native MVP 0.3.1 · {kind} · {path.relative_to(root)}]\n')
+        self.log(f'\n[Native MVP 0.3.2 · {kind} · {path.relative_to(root)}]\n')
         self.start_process(cmd,cwd=root)
     def run_external(self):
         root=self.require_project();
