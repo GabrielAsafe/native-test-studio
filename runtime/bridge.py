@@ -8,6 +8,11 @@ from PIL import Image
 
 class NotFound(StudioError): pass
 
+def trace(event,*fields):
+    if os.environ.get('NATIVE_EVENTS')=='1':
+        print('@NATIVE\t'+event+''.join('\t'+base64.b64encode(str(x).encode()).decode() for x in fields),file=sys.stderr,flush=True)
+
+
 def find(device, xp, timeout, absent=False):
     deadline=time.monotonic()+max(0, float(timeout))
     while True:
@@ -42,6 +47,7 @@ def execute(d, op, args):
         try: find(d,xp,timeout,op=='absent'); return 'true'
         except NotFound: return 'false'
     n=find(d,xp,timeout)
+    trace('TARGET',xp,n.attrs.get('resource-id',''),','.join(map(str,n.bounds)))
     if op=='tap': d.tap(*n.center)
     elif op=='hold':
         x,y=map(str,n.center); d.run('shell','input','swipe',x,y,x,y,str(int(float(values[0])*1000)))
@@ -64,8 +70,10 @@ def main():
     try:
         serial=os.environ.get('NATIVE_SERIAL','')
         if not serial: raise StudioError('Seleciona dispositivo Android (--serial)')
-        op,*args=sys.argv[1:]; result=execute(Device(os.environ.get('NATIVE_ADB','adb'),serial),op,args)
+        op,*args=sys.argv[1:]; trace('ACTION_START',op,args[0] if args and op in ('visible','absent','tap','hold','text','attribute','set','clear') else '')
+        result=execute(Device(os.environ.get('NATIVE_ADB','adb'),serial),op,args)
+        trace('ACTION_END',op,'false' if result=='false' and op in ('visible','absent') else 'ok')
         print(base64.b64encode(result.encode()).decode()); return 0
     except Exception as e:
-        print(str(e),file=sys.stderr); return 1
+        trace('ACTION_END',locals().get('op','?'),'error'); print(str(e),file=sys.stderr); return 1
 if __name__=='__main__': raise SystemExit(main())

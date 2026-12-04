@@ -1,4 +1,4 @@
-# Native Test Studio — v0.4 MVP
+# Native Test Studio — v0.5 MVP
 
 Editor Python/Tkinter inspirado no IntelliJ. Trabalha diretamente nos ficheiros do projeto Katalon, mantendo a execução Android independente (Groovy JVM + Cucumber + ADB/XPath). Não requer KRE. As APIs ainda não suportadas não simulam sucessos. Esta versão não é uma substituição integral do runtime Katalon.
 
@@ -7,8 +7,8 @@ Editor Python/Tkinter inspirado no IntelliJ. Trabalha diretamente nos ficheiros 
 ```bash
 sudo dnf install android-tools python3 python3-pip python3-tkinter java-devel maven nodejs unzip
 cd ~/Downloads
-unzip -o katalon_native_studio_v04.zip -d native-v04
-cd native-v04/katalon_native_studio
+unzip -o katalon_native_studio_v05.zip -d native-v05
+cd native-v05/katalon_native_studio
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
@@ -22,8 +22,30 @@ A sincronização React utiliza o TypeScript instalado nas dependências do proj
 - Projeto: abrir, novo, clonar, guardar, configurar React e gerar aliases sem React.
 - Árvore: clique direito numa pasta → New → Directory, File, Groovy File, Gherkin Feature, Test Case ou Test Suite (consoante a pasta). Duplo clique num ficheiro abre o próprio ficheiro; `.tc` abre o XML, `Scripts/.../Script*.groovy` abre o código. Criar um Test Case gera o `.tc` e o script associado. Separadores permitem voltar a ficheiros abertos; há confirmação de gravação ao trocar de ficheiro com alterações.
 - Toolbar: Run, Debug e Stop, sem comandos duplicados de projeto. F5 Run, F6 Debug. Ctrl+S guardar, Ctrl+F procurar, Ctrl+G linha. O runner verifica o alvo, estrutura necessária e compilação antes de executar; não é necessário um botão de validação. O inspector apresenta correspondências XPath na última captura automaticamente.
-- Debug: clicar na margem do Groovy adiciona um breakpoint. Debug inicia uma JVM local com JDWP, liga automaticamente o JDB e envia os breakpoints. Resume/F9 continua, F7 Step Into, F8 Step Over, Locals mostra variáveis, Stack mostra a pilha. Comandos técnicos ficam na consola Debug. Duplo clique em linha de stack trace com nome Groovy único navega para a origem. O mapeamento de breakpoint usa a primeira classe declarada (ou o nome do script); classes internas/múltiplas classes no mesmo ficheiro podem exigir ajuste futuro. Breakpoints em linhas sem bytecode executável não são garantidos.
-- Android Inspector: captura e hierarquia UIAutomator, hover, selecionar, copiar XPath, guardar `.rs`, ver alias quando resolvido, testar ações. A visualização não é streaming contínuo.
+- Debug: clicar na margem do Groovy adiciona um breakpoint. Debug do Test Case inicia uma JVM local com JDWP e liga automaticamente o novo controlador JDI (`runtime/debug/DebugController.java`). Não é necessário iniciar JDB. O controlador regista breakpoints antes de retomar a JVM e emite eventos estruturados ao editor. Quando para, o editor navega para o ficheiro Groovy e marca a linha atual. Os separadores Variables e Frames mostram variáveis locais/campos acessíveis e pilha. Objetos são identificados por tipo e referência, sem executar `toString()` do teste. O mapeamento usa a primeira classe declarada (ou o nome do script), incluindo closures aninhadas; múltiplas classes no mesmo ficheiro podem exigir ajuste futuro. Breakpoints sem bytecode são avisados quando não ligados; uma linha ligada pode não ser atingida. O código fica em modo leitura durante a execução para manter a correspondência entre fonte e bytecode.
+- Android Inspector: captura e hierarquia UIAutomator, hover com tooltip do testID/resource-id, seleção, cópia XPath, alias e criação `.rs`. Durante Run/Debug usa o mesmo dispositivo do runtime e atualiza o ecrã automaticamente. Durante um breakpoint, tenta capturar imagem e hierarquia coerentes e fixa essa captura para inspeção. Capturar permite atualizar manualmente; Resume/Step reativam a captura. Imagem e hierarquia são obtidas por ADB, não por streaming de vídeo.
+
+## Pipeline de debug — Test Case → Feature → Groovy → Android
+
+1. Liga o telefone por USB com depuração USB autorizada (`adb devices`). Um único dispositivo é ligado automaticamente; com vários, seleciona o dispositivo na lista. O runtime comunica à UI o dispositivo efetivo para evitar inspecionar outro telefone.
+2. Abre `Include/scripts/groovy/repo/US3.groovy` e coloca um breakpoint na margem de uma linha executável, por exemplo `tap('add-product-button')`. Guarda. Não é necessário executar diretamente a classe de steps.
+3. Clique direito em `Test Cases/TC18_US3.tc` → Debug (ou seleciona-o e pressiona F6). O runner compila os Groovy partilhados e o script do Test Case; o Cucumber chama os steps normalmente. O debugger liga à JVM antes de ela executar o script, regista os breakpoints e continua automaticamente.
+4. Quando a JVM atingir um breakpoint, o ficheiro original é aberto, a linha atual fica azul e a barra indica `Pausado`. A linha marcada representa a próxima instrução/posição de bytecode, não uma ação já executada. A captura continua a ser atualizada até obter a imagem/hierarquia do estado pausado.
+5. Passa o rato sobre o ecrã Android: o contorno verde e o tooltip mostram o `resource-id` real (normalmente o testID React Native no Android). Clica para fixar os atributos, XPath e alias do elemento. O inspector não envia taps manuais durante Run/Debug, mesmo se o modo de controlo estava ativo. O telefone físico continua independente da JVM; evita interagir com ele enquanto depuras para não modificar o estado esperado.
+6. F8 (Step Over) executa a linha/chamada e para na próxima linha disponível no código do utilizador. F7 (Step Into) entra numa função do utilizador. Shift+F8 (Step Out) sai do método. F9 (Resume) continua até ao próximo breakpoint ou fim. Os comandos esperam pela primeira captura de ecrã do breakpoint (ou erro de captura) para não perder a imagem daquele estado. A hierarquia pode precisar de mais tempo. Os separadores Variables e Frames são preenchidos automaticamente a cada pausa. Stop termina a sessão.
+
+A captura de ecrã é feita independentemente da hierarquia, por polling ADB (intervalo alvo de 450 ms, sujeito à velocidade do dispositivo). A hierarquia é mais lenta. O inspector tenta obtê-la periodicamente quando não há uma ação Mobile em curso; Linux usa lock entre processos por dispositivo para evitar dumps concorrentes. Antes/depois do dump são comparados dois screenshots; se mudarem, o hover fica indisponível e tenta novamente. Ao obter uma captura estável num breakpoint, fixa imagem e XML. Em ecrãs com animações permanentes, teclado a piscar ou overlays, o hover pode ficar temporariamente indisponível — não apresentamos IDs de uma captura antiga como se fossem atuais. Capturar força nova leitura. A igualdade de imagens não prova que o estado interno da aplicação seja o mesmo. O contorno laranja identifica a ação Mobile em curso apenas quando o XPath corresponde univocamente à hierarquia atual. A barra mostra a última ação e o resultado; ações muito rápidas podem acontecer entre dois frames.
+
+O controlador JDI está separado do runtime; não altera `.groovy`, `.feature`, `.tc` nem `.ts` e não altera as bibliotecas do Katalon. O stepping segue linhas executáveis na JVM, podendo saltar linhas em branco ou várias instruções na mesma linha, e exclui bibliotecas internas para privilegiar código do utilizador. O debug atual suporta um único Test Case/feature/script por sessão; suites com vários cases continuam disponíveis em Run.
+
+### Smoke de debug sem telefone
+
+```bash
+python demo.py ~/Desktop/native-debug-demo
+python studio.py ~/Desktop/native-debug-demo
+```
+
+Abre `Include/scripts/groovy/repo/Smoke.groovy`, coloca um breakpoint na linha `total += value` e depura `Test Cases/TC02_Cucumber.tc`. Quando parar, F8 deve executar a soma; Variables deve permitir observar `value` e `this.total`. Este smoke usa Groovy/Cucumber reais no Fedora; é independente de ADB. Para a US3, segue o fluxo anterior com o telefone conectado. Se não parar, consulta as mensagens `[Debug] Breakpoint confirmado`/`Aviso` e verifica se o cenário chega àquela linha.
 
 ## Object Repository e aliases
 
@@ -70,4 +92,11 @@ Para fontes explícitas: `--source Include/scripts/groovy/repo/US3.groovy` (repe
 
 ## Validação
 
-`python -m unittest discover -v` executa os testes Python/Java, incluindo parser TSX quando o TypeScript está disponível no ambiente de teste. Foram validados: resolução recursiva e ambiguidade em JVM, geração de nomes/aliases, preservação dos `.rs`, filtros e modo estrito, parser TSX real, UI em Xvfb e attach automático do debugger a Java com breakpoint/locais/resume. Não foi possível executar os Groovy gerados no Katalon 11.5 nem testar o telefone físico neste ambiente. A classe Groovy gerada usa APIs nativas documentadas, mas a retrocompatibilidade de execução deve ser confirmada localmente.
+```bash
+python -m unittest discover -v
+# Teste da UI em Linux sem desktop (opcional):
+sudo dnf install xorg-x11-server-Xvfb
+xvfb-run -a python -m unittest test_studio_ui -v
+```
+
+Os testes abrangem a API de compatibilidade anterior, o parser e aliases, a seleção do Test Case, a associação de fonte, a captura coerente e rejeição de hierarquias antigas. Um teste de integração usa uma JVM Java real com JDWP + JDI, breakpoint antes de `Mobile.tap`, bridge Python/ADB simulado, Step Over, nova imagem e novo testID, Step Into, Step Out e variáveis. A UI é testada separadamente com um dispositivo e eventos simulados. A compilação completa Groovy/Cucumber não foi possível neste ambiente por falta dos JARs e acesso ao Maven Central. O teste de integração Java não substitui a validação real da US3 no Fedora; o smoke Groovy/Cucumber e o telefone físico devem ser validados localmente. As limitações de compatibilidade do Katalon permanecem documentadas em README-v0.3.2.md e README-v0.4.md.

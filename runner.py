@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Independent Android MVP. Native Katalon files are read, never rewritten."""
-import argparse, datetime, json, os, re, shutil, subprocess, sys, tempfile, time, uuid, signal
+import argparse, base64, datetime, json, os, re, shutil, subprocess, sys, tempfile, time, uuid, signal
 from pathlib import Path
 import xml.etree.ElementTree as ET
 import project as p
@@ -91,7 +91,7 @@ def run(args):
     if args.debug and len(targets)!=1: raise StudioError('Debug suporta um único Test Case/feature/script por execução.')
     if args.debug and not 1024<=args.port<=65535: raise StudioError('Porta JDWP inválida')
     if any((root/'Test Listeners').rglob('*.groovy')): raise StudioError('Test Listeners existentes não suportados no MVP; não serão ignorados.')
-    env=os.environ.copy(); env.update(NATIVE_PROJECT=str(root),NATIVE_PYTHON=sys.executable,NATIVE_BRIDGE=str(RUNTIME/'bridge.py'),NATIVE_SERIAL=args.serial or '',NATIVE_ADB=args.adb)
+    env=os.environ.copy(); env.update(NATIVE_PROJECT=str(root),NATIVE_PYTHON=sys.executable,NATIVE_BRIDGE=str(RUNTIME/'bridge.py'),NATIVE_SERIAL=args.serial or '',NATIVE_ADB=args.adb,NATIVE_EVENTS='1')
     from android import adb_devices
     if args.serial:
         if args.serial not in adb_devices(args.adb): raise StudioError('Dispositivo não está autorizado/online')
@@ -100,6 +100,7 @@ def run(args):
         except StudioError: devices=[]
         if len(devices)==1:
             args.serial=devices[0];env['NATIVE_SERIAL']=args.serial;print('[Android] Único dispositivo autorizado selecionado automaticamente.',flush=True)
+    if args.serial: print('@NATIVE\tDEVICE\t'+base64.b64encode(args.serial.encode()).decode(),flush=True)
     result=object_sync.configured_sync(root)
     if result and result['blocked']:raise StudioError('Sincronização bloqueada: consulta Reports/NativeStudio/react-sync.json')
     shared=selected_sources(root,kind,path,getattr(args,'source',None)); env['NATIVE_GLUE']=args.glue or ','.join(sorted({package(x) for x in shared if package(x)})) or 'repo'
@@ -127,7 +128,7 @@ def run(args):
                         entry=['script',binary_name(src)]
                     else: entry=['feature',name]
                     opts=['-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:'+str(args.port)] if args.debug else []
-                    if args.debug: print(f'[DEBUG] Liga jdb a 127.0.0.1:{args.port}, envia breakpoints e cont.',flush=True)
+                    if args.debug: print(f'[DEBUG] JVM a aguardar debugger em 127.0.0.1:{args.port}.',flush=True)
                     check([java,*opts,'-cp',casecp,'nativebridge.RunMain',*entry],env=env,cwd=root); status='PASS'
                 except (StudioError,OSError,ValueError,ET.ParseError) as e:
                     detail=str(e); print('[FAIL] '+detail,flush=True)
@@ -145,7 +146,7 @@ def run(args):
     except (StudioError,OSError,ValueError) as e:
         error=str(e); print('[FAIL] '+error,flush=True)
     finally:
-        p.atomic(report/'summary.json',json.dumps({'engine':'Native Test Studio 0.4 MVP','target':path.relative_to(root).as_posix(),'status':final,'error':error,'results':results,'seconds':round(time.monotonic()-started,2)},ensure_ascii=False,indent=2)+'\n')
+        p.atomic(report/'summary.json',json.dumps({'engine':'Native Test Studio 0.5 MVP','target':path.relative_to(root).as_posix(),'status':final,'error':error,'results':results,'seconds':round(time.monotonic()-started,2)},ensure_ascii=False,indent=2)+'\n')
         print(f'[{final}] Report: {report}',flush=True)
     return 0 if final=='PASS' else 130 if final=='ABORTED' else 1
 

@@ -1,10 +1,37 @@
 """ADB inspection and single-action testing. Does not interpret Groovy."""
 from dataclasses import dataclass
-import io, re, shlex, subprocess, time, uuid
+import io, re, shlex, subprocess, time, uuid, os, hashlib, tempfile
+from pathlib import Path
+from contextlib import contextmanager
 from lxml import etree
 from PIL import Image
 
 class StudioError(Exception): pass
+class HierarchyBusy(StudioError): pass
+
+@contextmanager
+def hierarchy_lock(serial, inspector=False):
+    # UIAutomator dump is not safe to run concurrently on one device. The native
+    # runtime and inspector are different Python processes, hence an OS file lock.
+    try: import fcntl
+    except ImportError:
+        # Windows is not the reference platform; capture while paused there.
+        yield; return
+    folder=Path(tempfile.gettempdir())/('native-studio-'+str(os.getuid()))
+    folder.mkdir(mode=0o700,exist_ok=True)
+    key=hashlib.sha256(serial.encode()).hexdigest()
+    fd=os.open(folder/(key+'.lock'),os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
+    try:
+        deadline=time.monotonic()+25
+        while True:
+            try: fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB); break
+            except BlockingIOError:
+                if inspector: raise HierarchyBusy('Hierarquia ocupada pelo runtime.')
+                if time.monotonic()>=deadline: raise StudioError('Timeout à espera da hierarquia Android.')
+                time.sleep(.1)
+        yield
+    finally: os.close(fd)
+
 
 def xpath_literal(value):
     if "'" not in value: return "'"+value+"'"
@@ -69,12 +96,14 @@ def adb_devices(adb='adb'):
     return [p[0] for line in result.stdout.splitlines() if len(p:=line.split())>=2 and p[1]=='device']
 
 class Device:
-    def __init__(self,adb,serial): self.cmd=[adb,'-s',serial]
+    def __init__(self,adb,serial): self.cmd=[adb,'-s',serial]; self.serial=serial
     def run(self,*args,timeout=20):
         try: return subprocess.run(self.cmd+list(args),capture_output=True,timeout=timeout,check=True).stdout
         except subprocess.CalledProcessError as e: raise StudioError(e.stderr.decode(errors='replace').strip() or f'ADB falhou: {args[0]}') from e
         except (OSError,subprocess.TimeoutExpired) as e: raise StudioError(str(e)) from e
-    def tree(self):
+    def tree(self,inspector=False):
+        with hierarchy_lock(self.serial,inspector):return self._tree()
+    def _tree(self):
         path='/data/local/tmp/bdd_'+uuid.uuid4().hex+'.xml'
         try:
             self.run('shell','uiautomator','dump',path)
@@ -82,10 +111,11 @@ class Device:
         finally:
             try: self.run('shell','rm','-f',path,timeout=5)
             except StudioError: pass
+    def screen(self):
+        return Image.open(io.BytesIO(self.run('exec-out','screencap','-p'))).convert('RGB')
     def snapshot(self):
         tree=self.tree()
-        img=Image.open(io.BytesIO(self.run('exec-out','screencap','-p'))).convert('RGB')
-        return img,tree
+        return self.screen(),tree
     def tap(self,x,y): self.run('shell','input','tap',str(x),str(y))
     def key(self,key): self.run('shell','input','keyevent',str(key))
     def swipe(self,direction):

@@ -20,11 +20,17 @@ import io.cucumber.java.en.Then
 class Smoke {
     int total
     @Given("I have {int} products")
-    void start(int value) { total = value }
+    void start(int value) {
+        total = value
+    }
     @When("I add {int} products")
-    void add(int value) { total += value }
+    void add(int value) {
+        total += value
+    }
     @Then("the total is {int} products")
-    void verify(int value) { assert total == value }
+    void verify(int value) {
+        assert total == value
+    }
 }
 ''')
     p.atomic(p.create_case(root,'TC01_Groovy'),'''import com.kms.katalon.core.util.KeywordUtil
