@@ -6,6 +6,7 @@ import xml.etree.ElementTree as ET
 import project as p
 from android import StudioError
 from execution import artifact
+import object_sync
 
 HOME=Path(__file__).resolve().parent
 RUNTIME=HOME/'runtime'
@@ -74,10 +75,12 @@ def selected_sources(root, kind, target, requested):
             src=p.inside(root,item)
             if not src.is_file() or src.suffix!='.groovy': raise StudioError('Fonte Groovy inválida: '+str(src))
             sources.append(src.resolve())
+        alias=root/object_sync.ALIAS_PATH
+        if alias.is_file() and alias!=target:sources.append(alias)
         return sorted(set(sources))
     # Direct scripts do not need to compile the entire project's Cucumber glue.
     # A case/feature needs all glue by default, including shared steps and hooks.
-    return [] if kind=='groovy' else shared_sources(root)
+    return [root/object_sync.ALIAS_PATH] if kind=='groovy' and (root/object_sync.ALIAS_PATH).is_file() and target!=root/object_sync.ALIAS_PATH else [] if kind=='groovy' else shared_sources(root)
 
 def compile_sources(java,cp,classes,sources,root):
     if sources: check([java,'-cp',cp,'org.codehaus.groovy.tools.FileSystemCompiler','-cp',cp,'-d',str(classes),*map(str,sources)],cwd=root)
@@ -89,9 +92,16 @@ def run(args):
     if args.debug and not 1024<=args.port<=65535: raise StudioError('Porta JDWP inválida')
     if any((root/'Test Listeners').rglob('*.groovy')): raise StudioError('Test Listeners existentes não suportados no MVP; não serão ignorados.')
     env=os.environ.copy(); env.update(NATIVE_PROJECT=str(root),NATIVE_PYTHON=sys.executable,NATIVE_BRIDGE=str(RUNTIME/'bridge.py'),NATIVE_SERIAL=args.serial or '',NATIVE_ADB=args.adb)
+    from android import adb_devices
     if args.serial:
-        from android import adb_devices
         if args.serial not in adb_devices(args.adb): raise StudioError('Dispositivo não está autorizado/online')
+    else:
+        try: devices=adb_devices(args.adb)
+        except StudioError: devices=[]
+        if len(devices)==1:
+            args.serial=devices[0];env['NATIVE_SERIAL']=args.serial;print('[Android] Único dispositivo autorizado selecionado automaticamente.',flush=True)
+    result=object_sync.configured_sync(root)
+    if result and result['blocked']:raise StudioError('Sincronização bloqueada: consulta Reports/NativeStudio/react-sync.json')
     shared=selected_sources(root,kind,path,getattr(args,'source',None)); env['NATIVE_GLUE']=args.glue or ','.join(sorted({package(x) for x in shared if package(x)})) or 'repo'
     report=root/'Reports'/('Native_'+datetime.datetime.now().strftime('%Y%m%d_%H%M%S')+'_'+uuid.uuid4().hex[:8]); report.mkdir(parents=True)
     env['NATIVE_REPORT']=str(report)
@@ -135,7 +145,7 @@ def run(args):
     except (StudioError,OSError,ValueError) as e:
         error=str(e); print('[FAIL] '+error,flush=True)
     finally:
-        p.atomic(report/'summary.json',json.dumps({'engine':'Native Test Studio 0.3.2 MVP','target':path.relative_to(root).as_posix(),'status':final,'error':error,'results':results,'seconds':round(time.monotonic()-started,2)},ensure_ascii=False,indent=2)+'\n')
+        p.atomic(report/'summary.json',json.dumps({'engine':'Native Test Studio 0.4 MVP','target':path.relative_to(root).as_posix(),'status':final,'error':error,'results':results,'seconds':round(time.monotonic()-started,2)},ensure_ascii=False,indent=2)+'\n')
         print(f'[{final}] Report: {report}',flush=True)
     return 0 if final=='PASS' else 130 if final=='ABORTED' else 1
 

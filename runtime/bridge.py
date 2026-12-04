@@ -15,7 +15,9 @@ def find(device, xp, timeout, absent=False):
         if absent and not found: return None
         if not absent and len(found)==1: return found[0]
         if not absent and len(found)>1: raise StudioError(f'XPath ambíguo ({len(found)}): {xp}')
-        if time.monotonic()>=deadline: raise NotFound(f'Condição não satisfeita: {xp}')
+        if time.monotonic()>=deadline:
+            print(f'[XPath] {len(found)} correspondências; timeout {timeout}s: {xp}',file=sys.stderr)
+            raise NotFound(f'Condição não satisfeita: {xp}')
         time.sleep(.2)
 
 def size(d):

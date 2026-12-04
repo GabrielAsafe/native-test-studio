@@ -1,126 +1,73 @@
-# Native Test Studio — v0.3 MVP
+# Native Test Studio — v0.4 MVP
 
-Editor Python/Tkinter de projetos nativos Katalon, com motor Android independente, JVM Groovy e Cucumber-JVM. **Não precisa de KRE, API key nem da aplicação Katalon para as APIs suportadas.** Os testes permanecem em Groovy/Gherkin e não são traduzidos. A camada `com.kms.katalon.*` é uma implementação própria de um subconjunto, não as bibliotecas Katalon. Nunca copiar `runtime/src` para o projeto Katalon: isso criaria conflitos de classes. O Katalon continua a utilizar as bibliotecas originais quando abre os mesmos ficheiros.
+Editor Python/Tkinter inspirado no IntelliJ. Trabalha diretamente nos ficheiros do projeto Katalon, mantendo a execução Android independente (Groovy JVM + Cucumber + ADB/XPath). Não requer KRE. As APIs ainda não suportadas não simulam sucessos. Esta versão não é uma substituição integral do runtime Katalon.
 
 ## Fedora
 
 ```bash
-sudo dnf install android-tools python3 python3-pip python3-tkinter java-devel maven unzip
-cd katalon_native_studio
+sudo dnf install android-tools python3 python3-pip python3-tkinter java-devel maven nodejs unzip
+cd ~/Downloads
+unzip -o katalon_native_studio_v04.zip -d native-v04
+cd native-v04/katalon_native_studio
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-java -version
-javac -version
-mvn -version
-adb devices
-```
-
-JDK 17+ (testado Java 21); se `java-devel` não resolver, escolhe o pacote OpenJDK devel disponível para a tua versão (`dnf search openjdk-devel`). O Maven resolve Groovy 4.0.33, Cucumber Java 7.20.1 e Selenium API 4.27.0 no primeiro run. Requer rede para obter JARs se não estiverem em `~/.m2`. Não requer servidor Appium. Podes usar `--classpath` com todos os JARs e dependências locais, separados por `:`.
-
-## Primeiro teste, sem telefone
-
-```bash
-python demo.py ~/Desktop/native-demo
-python runner.py --project ~/Desktop/native-demo --target 'Test Suites/Smoke.ts'
-```
-
-Cria um projeto novo com dois casos (Groovy puro e Cucumber). Espera dois PASS, mas consulta os logs: a execução Groovy/Cucumber com os JARs reais não foi testada no ambiente de entrega por indisponibilidade de Maven/rede. `TC03_Android` está fora da suite e só funciona com SmartPantry aberto no estado adequado e os IDs do exemplo presentes.
-
-## Abrir ou criar projeto
-
-```bash
 python studio.py ~/Desktop/projetos/TAES/tests
-# Ou clonar antes de experimentar (recomendado):
-python studio.py --new ~/Desktop/projetos/TAES/tests-native --template ~/Desktop/projetos/TAES/tests --clone
-python studio.py ~/Desktop/projetos/TAES/tests-native
 ```
 
-A criação sem `--clone` usa apenas configurações/perfis do template. O editor guarda diretamente os `.groovy`, `.feature`, `.tc`, `.ts`, `.rs`. A compilação do motor ocorre num diretório temporário externo, não em `bin` do projeto. Relatórios novos ficam em `Reports/Native_*`.
+A sincronização React utiliza o TypeScript instalado nas dependências do projeto React Native (não instala nem altera essas dependências). A execução Groovy utiliza a cache Maven da versão anterior. Pode reutilizar um ambiente virtual existente, desde que `Pillow` e `lxml` estejam instalados. Use `adb devices` para autorizar o telefone. Se houver apenas um dispositivo autorizado, o runner seleciona-o; vários dispositivos exigem seleção na UI ou `--serial`.
 
-## Run, Debug e Stop
+## Interface
 
-Seleciona na árvore um `.tc`, `.ts`, `.feature` ou `.groovy` e pressiona **Run (F5)** ou botão direito → Run. O editor guarda o ficheiro atual antes de arrancar. A seleção na árvore prevalece sobre o ficheiro aberto. `Scripts/.../Script*.groovy` resolve para o `.tc` associado; `Test Suites/*.groovy` resolve para a suite. Para classes de steps sem `main`, executa o `.feature` ou o `.tc` que o referencia, não a classe isolada. Para script Groovy independente, usa um script com instruções no nível superior ou uma classe com `static void main(String[] args)` com o mesmo nome do ficheiro.
+- Projeto: abrir, novo, clonar, guardar, configurar React e gerar aliases sem React.
+- Árvore: clique direito numa pasta → New → Directory, File, Groovy File, Gherkin Feature, Test Case ou Test Suite (consoante a pasta). Duplo clique num ficheiro abre o próprio ficheiro; `.tc` abre o XML, `Scripts/.../Script*.groovy` abre o código. Criar um Test Case gera o `.tc` e o script associado. Separadores permitem voltar a ficheiros abertos; há confirmação de gravação ao trocar de ficheiro com alterações.
+- Toolbar: Run, Debug e Stop, sem comandos duplicados de projeto. F5 Run, F6 Debug. Ctrl+S guardar, Ctrl+F procurar, Ctrl+G linha. O runner verifica o alvo, estrutura necessária e compilação antes de executar; não é necessário um botão de validação. O inspector apresenta correspondências XPath na última captura automaticamente.
+- Debug: clicar na margem do Groovy adiciona um breakpoint. Debug inicia uma JVM local com JDWP, liga automaticamente o JDB e envia os breakpoints. Resume/F9 continua, F7 Step Into, F8 Step Over, Locals mostra variáveis, Stack mostra a pilha. Comandos técnicos ficam na consola Debug. Duplo clique em linha de stack trace com nome Groovy único navega para a origem. O mapeamento de breakpoint usa a primeira classe declarada (ou o nome do script); classes internas/múltiplas classes no mesmo ficheiro podem exigir ajuste futuro. Breakpoints em linhas sem bytecode executável não são garantidos.
+- Android Inspector: captura e hierarquia UIAutomator, hover, selecionar, copiar XPath, guardar `.rs`, ver alias quando resolvido, testar ações. A visualização não é streaming contínuo.
 
-Escolhe o dispositivo autorizado no inspector. Um teste sem keywords Android pode correr sem dispositivo. A consola mostra compilação, keywords e resultado. O botão Stop envia SIGTERM ao grupo de processos (Linux), incluindo a JVM e os subprocessos Python/ADB. Não desfaz ações já realizadas no telefone. O inspector suspende atualização automática durante a execução; podes pedir uma captura manual quando a JVM estiver parada num breakpoint. Não executes ações manuais durante o teste.
+## Object Repository e aliases
 
-### CLI
+O runner lê `.rs` em qualquer profundidade, com caminho canónico, prefixo `Object Repository/` e extensão `.rs` opcionais. Um nome curto só faz fallback para procura recursiva quando o caminho direto não existe; mais de uma correspondência dá erro com os caminhos candidatos. A consola mostra o caminho e XPath efetivos. Não muda o significado de um XPath fornecido. `locator`/`locatorStrategy` e `mobileLocator`/`mobileLocatorStrategy` são reconhecidos; outros formatos de objeto/estratégias não são automaticamente suportados.
+
+Para código portátil use a classe Groovy gerada, **não** a extensão nativa de `findTestObject` por nome curto:
+
+```groovy
+import static nativeobjects.Objects.obj
+import com.kms.katalon.core.mobile.keyword.MobileBuiltInKeywords as Mobile
+
+Mobile.tap(obj('button_adicionar_produto'), 10)
+Mobile.verifyElementVisible(obj('text_a_minha_despensa'), 10)
+```
+
+Os nomes acima são exemplos; consulte os aliases efetivamente gerados. O método `obj()` resolve o alias e chama `findTestObject(caminhoCompleto, params)` do Katalon. Não precisa do Python ao executar no Katalon. Inclua no controlo de versões `Include/scripts/groovy/nativeobjects/Objects.groovy`, `Include/config/native-object-aliases.json` e os `.rs` relevantes. Não edite manualmente o ficheiro Groovy marcado como gerado. Nomes repetidos são ambíguos, nunca escolhidos arbitrariamente; use `obj('inventory_screen/button_guardar')` quando único ou o caminho completo. `obj('Object Repository/caminho/objeto')` é explícito. Clique direito num `.rs` → Copy Groovy alias copia a expressão qualificada. O menu Projeto → Gerar aliases do repositório não requer React.
+
+## Sincronização automática (opcional)
+
+Ao abrir um projeto com `../code/mobile`, o Studio propõe configurar React automaticamente. Para outros layouts, Projeto → Configurar React / avisos. Se ativada, a sincronização acontece ao abrir, ao detetar alterações de fontes/objetos (sondagem de 5 s quando não há edição suja/execução) e antes de Run/Debug. O runner CLI também usa a configuração. Desative-a para trabalhar exclusivamente com os `.rs` existentes. O package Android pode ser explícito ou inferido de `app.json` ou Gradle estático. Configuração local em `.native-studio.json` (pode conter caminhos absolutos; não é necessária ao Katalon).
+
+O gerador novo `object_sync.py` usa a AST TypeScript: `Text` → `text_a_minha_despensa`, `Pressable`/`Button`/handlers clicáveis → `button_adicionar_produto`, `TextInput` → `input_nome_do_produto`. Nome baseado no label, título, texto, placeholder, testID ou tag, por esta ordem. Prefere `resource-id` quando existe testID estático; sem ID, usa accessibilityLabel quando disponível, texto para Text e placeholder para input. Sem um locator adequado não inventa um. Os nomes semânticos tornam-se também aliases; testIDs originais continuam disponíveis como aliases se forem únicos. Objetos novos em `Object Repository/AutoReact/<ecrã>/<nome>.rs`. Quando um locator equivalente e único já existe no ecrã, reutiliza-o e acrescenta um alias; não renomeia nem apaga objetos antigos. Colisões recebem aviso e, quando possível, sufixo determinístico. Não altera TSX nem gera código de negócio. O sincronizador original está preservado em `integrations/sync_katalon_objects.py`; o gerador novo não precisa dos auxiliares ausentes. Para complementar variantes estáticas do parser original, selecione `tsx_inventory.cjs` em Configurar React (opcional). A associação é por fonte, linha e tag inequívocas; componentes dinâmicos continuam a exigir revisão.
+
+Warnings: `CLICKABLE_MISSING_TESTID`, `CLICKABLE_DYNAMIC_TESTID`, `NAME_COLLISION`, `AMBIGUOUS_XPATH` (captura opcional). `PARSE_ERROR` bloqueia a geração. Filtre por glob de ficheiro (ex. `src/components/legacy/**`) e/ou código. Filtros suprimem apenas avisos, não excluem objetos nem escondem erros de parser. Modo estrito bloqueia escrita quando há avisos não filtrados; no modo normal os avisos não bloqueiam. O relatório JSON conserva avisos filtrados e ativos com ficheiro e linha. A análise estática não consegue inferir todos os componentes personalizados, spreads, traduções ou valores em runtime. IDs dinâmicos não resolvidos são avisados, não adivinhados. XPaths só ficam comprovados para os estados do telefone efetivamente inspecionados.
+
+CLI independente:
 
 ```bash
-python runner.py --project ~/Desktop/native-demo --target 'Test Cases/TC01_Groovy.tc'
-python runner.py --project ~/Desktop/native-demo --target 'Include/features/Smoke.feature'
-python runner.py --project ~/Desktop/native-demo --target 'Test Suites/Smoke.ts'
-python runner.py --project ~/Desktop/native-demo --target 'Test Cases/TC03_Android.tc' --serial SERIAL
+python object_sync.py --project ~/Desktop/projetos/TAES/tests --react ~/Desktop/projetos/TAES/code/mobile --preview
+python object_sync.py --project ~/Desktop/projetos/TAES/tests --react ~/Desktop/projetos/TAES/code/mobile --package com.simpdabelle.smartpantry --exclude 'src/components/legacy/**' --ignore CLICKABLE_DYNAMIC_TESTID
+python object_sync.py --project ~/Desktop/projetos/TAES/tests --aliases-only
 ```
 
-`--fail-fast` interrompe a suite após o primeiro caso falhado; por omissão continua. `--glue repo,outro.pacote` permite escolher pacotes de steps, por omissão são inferidos dos packages de `Include/scripts/groovy` e `Keywords`. `--adb /caminho/adb` seleciona outro executável. Exit code 0 = PASS, 1 = FAIL, 130 = ABORTED (quando a interrupção é tratada pelo runner). `summary.json` contém resultado de cada caso, e Cucumber produz JSON próprio. Em falha de caso Android, tenta capturar PNG. Esses relatórios podem conter dados do ecrã; ficam locais.
+Opções adicionais: `--strict`, `--ui-xml /tmp/hierarchy.xml` (repetível), `--tsx-parser /path/tsx_inventory.cjs`. A captura com zero resultados não prova que o objeto não exista noutro ecrã. Relatório: `Reports/NativeStudio/react-sync.json`.
 
-### Debug JVM
-
-1. Abre o `.groovy` e marca a linha de breakpoint clicando na margem; confirma o nome qualificado (`repo.US3` ou o nome `Script...` para script sem package).
-2. Seleciona o `.tc` ou `.feature`, carrega **Debug (F6)** e indica 5005. A JVM arranca suspensa na porta loopback, após compilação.
-3. Quando aparecer `Listening for transport dt_socket`, carrega JDB, indica 5005. No menu Executar/Debug escolhe Enviar breakpoints locais e Continuar.
-4. Usa `next`, `step`, `locals`, `where`, `cont` no menu ou na consola com alvo JDB. O Groovy é dinâmico: pode entrar em código gerado pelo compilador; `locals` depende das tabelas de debug emitidas. Esta integração JDWP para Groovy precisa de validação local.
-
-Equivalente em terminais separados:
+## Execução
 
 ```bash
-python runner.py --project ~/Desktop/native-demo --target 'Test Cases/TC02_Cucumber.tc' --debug
-jdb -attach 127.0.0.1:5005
-# no jdb:
-stop at repo.Smoke:8
-cont
-locals
-next
+python runner.py --project ~/Desktop/projetos/TAES/tests --target 'Test Cases/TC18_US3.tc'
+python runner.py --project ~/Desktop/projetos/TAES/tests --target 'Test Suites/US3_test_suit.ts'
 ```
 
-Debug multi-caso ainda não suportado. Não expor a porta JDWP fora de localhost.
+Para fontes explícitas: `--source Include/scripts/groovy/repo/US3.groovy` (repetível). A classe de aliases é acrescentada automaticamente quando existe. Ficheiros Groovy que só definem classes Cucumber devem ser executados via `.feature` ou `.tc` associado, não como scripts main. Os limites do runtime anterior permanecem: não suporta todos os keywords, perfis, listeners, hooks complexos ou data binding. Alguns steps vazios podem passar pelo comportamento normal do Cucumber; o resultado não demonstra que o teste tenha sido implementado. Consulte README-v0.3.2.md para a arquitetura anterior.
 
-## Compatibilidade do MVP
+## Validação
 
-- `Mobile.tap`, `tapAndHold`, `setText`, `clearText`, `getText`, `getAttribute`, `verifyElementVisible`, `verifyElementNotVisible`, `verifyElementExist`, `verifyElementNotExist`, `waitForElementPresent`, `waitForElementVisible`, `swipe`, `pressBack`, `hideKeyboard`, `getDeviceHeight/Width`, `delay`, `startExistingApplication`, `closeApplication` (a app iniciada por este processo).
-- `MobileTestObject` com XPath, ID, accessibility e class; `findTestObject` lê `.rs` com `<locator>` e `<locatorStrategy>`; aceita parâmetros simples `${nome}` no XML. O XPath é avaliado no Python/lxml contra a árvore UIAutomator. `tap` calcula o centro; um XPath ambíguo falha.
-- `KeywordUtil.logInfo`, `markWarning`, `markPassed`, `markFailed`, `markFailedAndStop`; `FailureHandling.STOP_ON_FAILURE`, `CONTINUE_ON_FAILURE`, `OPTIONAL`. `CONTINUE_ON_FAILURE` marca o processo como falhado mas continua o script. `OPTIONAL` devolve false nas verificações e regista aviso.
-- `CucumberBuiltinKeywords.runFeatureFile` usa Cucumber JVM, incluindo Background, parâmetros `{string}`/`{int}`, Scenario Outline e hooks Cucumber suportados pelo motor original. Não é um parser improvisado. Compila as classes de `Include/scripts/groovy` e `Keywords`; código de outros testes com imports não suportados pode bloquear a compilação. Passos definidos mas vazios continuam a contar como executados, como no Cucumber original: escreve asserções reais.
-- Suites `.ts` com `testCaseLink` e `isRun`; execução sequencial em processos JVM separados. Hooks de suite executáveis, reruns, data binding, driver reuse e listeners não suportados são recusados em vez de ignorados. Hooks vazios convencionais são aceites. Test case variables e `GlobalVariable`/execution profiles não são implementados. APIs WebUI, WS, Windows, MobileDriverFactory.getDriver(), Appium direto, iOS e CustomKeywords dinâmicos não são implementadas. Imports não suportados geram erros de compilação; não são removidos do código. 
-- ADB não é Appium: visibilidade/existência são aproximadas pela árvore com bounds válidos; não distingue todos os estados offscreen. UIAutomator pode demorar segundos ou falhar em telas dinâmicas. Input text ASCII apenas; limpeza de texto e teclado dependem do dispositivo/IME, e `setText` verifica o resultado para evitar sucesso silencioso. Não garante equivalência de timing, lifecycle, erros e todos os overloads. Sem compatibilidade integral certificada.
-
-## Inspector / React
-
-Mantém o editor anterior, hover, screenshot, geração de `.rs`, inserção de Groovy, validação XPath e Sync React. O sincronizador original está em `integrations/sync_katalon_objects.py`. Para executar, seleciona o original no teu repositório, com `tsx_inventory.cjs` e `common_steps_codegen.py` adjacentes; não foram fornecidos. Usa Preview ou `--write`/`--write-common` conforme necessário. Ver `README-v0.2.md` para detalhes da interface anterior (comandos de execução antigos foram substituídos por este README).
-
-## Verificação do MVP
-
-```bash
-python -m unittest -v
-```
-
-Testes incluem criação/clonagem de projetos, XPath, suite, reports, uma JVM Java real chamando a ponte Python e um ADB simulado. Não substituem a validação de Groovy e Cucumber reais nem de um telefone físico. Testa o demo no Fedora e depois o teu US3, idealmente numa cópia do projeto. Não instales a camada de compatibilidade no classpath do Katalon.
-
-## Atualização 0.3.1 — diagnóstico de imports e seleção de fontes
-
-- Suporta `ConditionType`, `TestObjectProperty`, `TestObject.addProperty()` (condições XPath indicadas abaixo), `MobileTestObject.MobileLocatorStrategy` legado e `@Keyword`.
-- `Mobile.tap` e as verificações aceitam também um `TestObject` normal com propriedades ativas. São suportadas EQUALS, NOT_EQUAL, CONTAINS, NOT_CONTAIN, STARTS_WITH e ENDS_WITH; regex e expressões arbitrárias são rejeitadas. O XPath é tratado como um locator próprio, não combinado com outras propriedades.
-- `MobileElementCommonHelper`: `tapAtPosition`, `tapAndHold` e `checkElement` têm implementação inicial. Os restantes métodos ainda não estão implementados.
-- Os imports legados de Checkpoint, TestData, TestCase, WebUI, WS, DriverFactory, RequestObject, ResponseObject e GlobalVariable são reconhecidos para permitir compilar scripts que apenas os importam. Não constituem implementações dessas APIs. A invocação de métodos ausentes, de factories não suportadas ou o acesso a GlobalVariable inexistente falha explicitamente.
-- O Run de um `.groovy` independente compila só o alvo por omissão. Classes de steps Cucumber sem `main` devem ser executadas através do Test Case ou da feature correspondente.
-- Test Cases, suites e features continuam a compilar todas as fontes partilhadas por omissão para preservar hooks e steps comuns. Para isolar um teste, usa o menu de contexto **Run com fontes explícitas…** e seleciona os ficheiros Groovy que contêm todos os steps, hooks e dependências desse cenário. Ou usa `--source` repetidamente no CLI. A seleção é uma lista explícita, não uma resolução automática de dependências. Não excluas hooks necessários.
-- O runner deixa de imprimir todo o classpath Maven nos logs.
-
-Exemplo (ajusta o nome do ficheiro US3 ao que existe no projeto; adiciona outros `--source` para dependências):
-
-```bash
-python runner.py --project ~/Desktop/projetos/TAES/tests \
-  --target 'Test Cases/TC18_US3.tc' \
-  --source 'Include/scripts/groovy/repo/US3.groovy' \
-  --serial SERIAL_DO_ADB
-```
-
-Não modifica o Groovy original do projeto. Ainda não foi possível validar Groovy/Cucumber com os JARs Maven nem executar no dispositivo físico neste ambiente. Os 26 testes automatizados locais passaram, incluindo a chamada Java → Python → ADB simulado com locators legados, propriedades e falhas explícitas de factories.
-
-## Atualização 0.3.2 — imports automáticos de Test Case
-
-- Reconhece os imports `LlmKeywords`, `TestNGBuiltinKeywords` e `WindowsBuiltinKeywords` observados no Katalon 11.5.
-- São classes de compatibilidade de import, não implementações de LLM, TestNG ou Windows. A instanciação falha explicitamente; não existem keywords fictícios.
-- O código Groovy dos testes não é modificado.
-- Inclui teste de regressão que compila, carrega e verifica a falha explícita das três classes Java. A execução Groovy/Cucumber com os ficheiros reais do utilizador ainda necessita de validação.
+`python -m unittest discover -v` executa os testes Python/Java, incluindo parser TSX quando o TypeScript está disponível no ambiente de teste. Foram validados: resolução recursiva e ambiguidade em JVM, geração de nomes/aliases, preservação dos `.rs`, filtros e modo estrito, parser TSX real, UI em Xvfb e attach automático do debugger a Java com breakpoint/locais/resume. Não foi possível executar os Groovy gerados no Katalon 11.5 nem testar o telefone físico neste ambiente. A classe Groovy gerada usa APIs nativas documentadas, mas a retrocompatibilidade de execução deve ser confirmada localmente.
