@@ -96,3 +96,24 @@ python -m unittest -v
 ```
 
 Testes incluem criação/clonagem de projetos, XPath, suite, reports, uma JVM Java real chamando a ponte Python e um ADB simulado. Não substituem a validação de Groovy e Cucumber reais nem de um telefone físico. Testa o demo no Fedora e depois o teu US3, idealmente numa cópia do projeto. Não instales a camada de compatibilidade no classpath do Katalon.
+
+## Atualização 0.3.1 — diagnóstico de imports e seleção de fontes
+
+- Suporta `ConditionType`, `TestObjectProperty`, `TestObject.addProperty()` (condições XPath indicadas abaixo), `MobileTestObject.MobileLocatorStrategy` legado e `@Keyword`.
+- `Mobile.tap` e as verificações aceitam também um `TestObject` normal com propriedades ativas. São suportadas EQUALS, NOT_EQUAL, CONTAINS, NOT_CONTAIN, STARTS_WITH e ENDS_WITH; regex e expressões arbitrárias são rejeitadas. O XPath é tratado como um locator próprio, não combinado com outras propriedades.
+- `MobileElementCommonHelper`: `tapAtPosition`, `tapAndHold` e `checkElement` têm implementação inicial. Os restantes métodos ainda não estão implementados.
+- Os imports legados de Checkpoint, TestData, TestCase, WebUI, WS, DriverFactory, RequestObject, ResponseObject e GlobalVariable são reconhecidos para permitir compilar scripts que apenas os importam. Não constituem implementações dessas APIs. A invocação de métodos ausentes, de factories não suportadas ou o acesso a GlobalVariable inexistente falha explicitamente.
+- O Run de um `.groovy` independente compila só o alvo por omissão. Classes de steps Cucumber sem `main` devem ser executadas através do Test Case ou da feature correspondente.
+- Test Cases, suites e features continuam a compilar todas as fontes partilhadas por omissão para preservar hooks e steps comuns. Para isolar um teste, usa o menu de contexto **Run com fontes explícitas…** e seleciona os ficheiros Groovy que contêm todos os steps, hooks e dependências desse cenário. Ou usa `--source` repetidamente no CLI. A seleção é uma lista explícita, não uma resolução automática de dependências. Não excluas hooks necessários.
+- O runner deixa de imprimir todo o classpath Maven nos logs.
+
+Exemplo (ajusta o nome do ficheiro US3 ao que existe no projeto; adiciona outros `--source` para dependências):
+
+```bash
+python runner.py --project ~/Desktop/projetos/TAES/tests \
+  --target 'Test Cases/TC18_US3.tc' \
+  --source 'Include/scripts/groovy/repo/US3.groovy' \
+  --serial SERIAL_DO_ADB
+```
+
+Não modifica o Groovy original do projeto. Ainda não foi possível validar Groovy/Cucumber com os JARs Maven nem executar no dispositivo físico neste ambiente. Os 26 testes automatizados locais passaram, incluindo a chamada Java → Python → ADB simulado com locators legados, propriedades e falhas explícitas de factories.

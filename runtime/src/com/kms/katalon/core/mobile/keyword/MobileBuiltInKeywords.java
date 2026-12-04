@@ -1,7 +1,7 @@
 package com.kms.katalon.core.mobile.keyword;
 import com.kms.katalon.core.testobject.*; import com.kms.katalon.core.model.FailureHandling; import nativebridge.Bridge;
 public class MobileBuiltInKeywords {
- static String invoke(String op,TestObject o,int t,FailureHandling f,String... extra){try{if(!(o instanceof MobileTestObject m))throw new UnsupportedOperationException("MobileTestObject necessário");String[] a=new String[2+extra.length];a[0]=m.xpath();a[1]=String.valueOf(t);System.arraycopy(extra,0,a,2,extra.length);return Bridge.call(op,a);}catch(RuntimeException e){Bridge.failure(e.getMessage(),f);return null;}}
+ static String invoke(String op,TestObject o,int t,FailureHandling f,String... extra){try{if(o==null)throw new IllegalArgumentException("TestObject nulo");String[] a=new String[2+extra.length];a[0]=o.xpath();a[1]=String.valueOf(t);System.arraycopy(extra,0,a,2,extra.length);return Bridge.call(op,a);}catch(RuntimeException e){Bridge.failure(e.getMessage(),f);return null;}}
  static boolean checked(String s,FailureHandling f,String label){if(s==null)return false;if(s.equals("true"))return true;return Bridge.failure(label+": elemento não satisfaz condição",f);}
  static void action(String op,FailureHandling f,String... a){try{Bridge.call(op,a);}catch(RuntimeException e){Bridge.failure(e.getMessage(),f);}}
  public static void startExistingApplication(String app){startExistingApplication(app,FailureHandling.STOP_ON_FAILURE);} public static void startExistingApplication(String app,FailureHandling f){action("launch",f,app);Bridge.app=app;}

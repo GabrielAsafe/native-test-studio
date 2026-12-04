@@ -11,7 +11,11 @@ HOME=Path(__file__).resolve().parent
 RUNTIME=HOME/'runtime'
 
 def check(cmd,env=None,cwd=None):
-    print('[exec] '+Path(cmd[0]).name+' '+(' '.join(cmd[1:3]) if len(cmd)>1 else ''),flush=True)
+    label=Path(cmd[0]).name
+    if label=='java' and 'org.codehaus.groovy.tools.FileSystemCompiler' in cmd: label+=' [Groovy compiler]'
+    elif label=='java' and 'nativebridge.RunMain' in cmd: label+=' [runtime] '+cmd[-1]
+    else: label+=' '+(' '.join(cmd[1:3]) if len(cmd)>1 else '')
+    print('[exec] '+label,flush=True)
     code=subprocess.run(cmd,env=env,cwd=cwd).returncode
     if code: raise StudioError(f'Processo {Path(cmd[0]).name} terminou com código {code}')
 
@@ -63,6 +67,18 @@ def binary_name(src):
 def shared_sources(root):
     return sorted({x.resolve() for d in ('Include/scripts/groovy','Keywords') for x in (root/d).rglob('*.groovy') if x.resolve().is_relative_to(root)})
 
+def selected_sources(root, kind, target, requested):
+    if requested:
+        sources=[]
+        for item in requested:
+            src=p.inside(root,item)
+            if not src.is_file() or src.suffix!='.groovy': raise StudioError('Fonte Groovy inválida: '+str(src))
+            sources.append(src.resolve())
+        return sorted(set(sources))
+    # Direct scripts do not need to compile the entire project's Cucumber glue.
+    # A case/feature needs all glue by default, including shared steps and hooks.
+    return [] if kind=='groovy' else shared_sources(root)
+
 def compile_sources(java,cp,classes,sources,root):
     if sources: check([java,'-cp',cp,'org.codehaus.groovy.tools.FileSystemCompiler','-cp',cp,'-d',str(classes),*map(str,sources)],cwd=root)
 
@@ -76,7 +92,7 @@ def run(args):
     if args.serial:
         from android import adb_devices
         if args.serial not in adb_devices(args.adb): raise StudioError('Dispositivo não está autorizado/online')
-    shared=shared_sources(root); env['NATIVE_GLUE']=args.glue or ','.join(sorted({package(x) for x in shared if package(x)})) or 'repo'
+    shared=selected_sources(root,kind,path,getattr(args,'source',None)); env['NATIVE_GLUE']=args.glue or ','.join(sorted({package(x) for x in shared if package(x)})) or 'repo'
     report=root/'Reports'/('Native_'+datetime.datetime.now().strftime('%Y%m%d_%H%M%S')+'_'+uuid.uuid4().hex[:8]); report.mkdir(parents=True)
     env['NATIVE_REPORT']=str(report)
     results=[]; started=time.monotonic(); final='FAIL'; error=None
@@ -84,7 +100,7 @@ def run(args):
         java=tool('java'); javac=tool('javac'); deps=classpath(args.classpath)
         with tempfile.TemporaryDirectory(prefix='native-runtime-') as tmp:
             base=Path(tmp)/'classes'; base.mkdir(); check([javac,'--release','17','-g','-d',str(base),*map(str,sorted((RUNTIME/'src').rglob('*.java')))])
-            cp=os.pathsep.join([str(base),deps]); compile_sources(java,cp,base,shared,root)
+            cp=os.pathsep.join([str(base),deps]); print('[Groovy] Fontes partilhadas: '+str(len(shared)),flush=True); compile_sources(java,cp,base,shared,root)
             for i,target in enumerate(targets):
                 tkind=kind if kind!='suite' else 'case'; name=target.relative_to(root).as_posix(); t0=time.monotonic(); status='FAIL'; detail=None
                 print('\n=== RUN '+name+' ===',flush=True)
@@ -119,12 +135,12 @@ def run(args):
     except (StudioError,OSError,ValueError) as e:
         error=str(e); print('[FAIL] '+error,flush=True)
     finally:
-        p.atomic(report/'summary.json',json.dumps({'engine':'Native Test Studio 0.3 MVP','target':path.relative_to(root).as_posix(),'status':final,'error':error,'results':results,'seconds':round(time.monotonic()-started,2)},ensure_ascii=False,indent=2)+'\n')
+        p.atomic(report/'summary.json',json.dumps({'engine':'Native Test Studio 0.3.1 MVP','target':path.relative_to(root).as_posix(),'status':final,'error':error,'results':results,'seconds':round(time.monotonic()-started,2)},ensure_ascii=False,indent=2)+'\n')
         print(f'[{final}] Report: {report}',flush=True)
     return 0 if final=='PASS' else 130 if final=='ABORTED' else 1
 
 def main():
-    ap=argparse.ArgumentParser(description=__doc__); ap.add_argument('--project',required=True); ap.add_argument('--target',required=True); ap.add_argument('--serial'); ap.add_argument('--adb',default='adb'); ap.add_argument('--classpath',help='Classpath local completo (alternativa ao Maven)'); ap.add_argument('--glue',help='Packages Cucumber separados por vírgula'); ap.add_argument('--debug',action='store_true'); ap.add_argument('--port',type=int,default=5005); ap.add_argument('--fail-fast',action='store_true'); args=ap.parse_args()
+    ap=argparse.ArgumentParser(description=__doc__); ap.add_argument('--project',required=True); ap.add_argument('--target',required=True); ap.add_argument('--serial'); ap.add_argument('--adb',default='adb'); ap.add_argument('--classpath',help='Classpath local completo (alternativa ao Maven)'); ap.add_argument('--source',action='append',help='Fonte Groovy partilhada explícita (repetível); substitui a seleção automática de glue'); ap.add_argument('--glue',help='Packages Cucumber separados por vírgula'); ap.add_argument('--debug',action='store_true'); ap.add_argument('--port',type=int,default=5005); ap.add_argument('--fail-fast',action='store_true'); args=ap.parse_args()
     def interrupted(signum,frame): raise KeyboardInterrupt
     signal.signal(signal.SIGTERM,interrupted)
     try:return run(args)

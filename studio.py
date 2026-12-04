@@ -294,8 +294,8 @@ class Studio(tk.Tk):
         self.tree.selection_set(item); self.tree.focus(item)
         path=self.paths.get(item)
         if not path or not path.is_file() or path.suffix not in ('.tc','.ts','.groovy','.feature'):return
-        menu=tk.Menu(self,tearoff=False); menu.add_command(label='Run',command=lambda:self.guard(self.run_native)); menu.add_command(label='Debug',command=lambda:self.guard(lambda:self.run_native(True))); menu.tk_popup(event.x_root,event.y_root)
-    def run_native(self,debug=False):
+        menu=tk.Menu(self,tearoff=False); menu.add_command(label='Run',command=lambda:self.guard(self.run_native)); menu.add_command(label='Debug',command=lambda:self.guard(lambda:self.run_native(True))); menu.add_command(label='Run com fontes explícitas…',command=lambda:self.guard(lambda:self.run_native(select_sources=True))); menu.tk_popup(event.x_root,event.y_root)
+    def run_native(self,debug=False,select_sources=False):
         from execution import artifact
         root=self.require_project()
         if self.busy: raise StudioError('Espera pela operação Android atual.')
@@ -307,11 +307,15 @@ class Studio(tk.Tk):
         serial=self.serial.get().strip()
         cmd=[sys.executable,str(Path(__file__).with_name('runner.py')),'--project',str(root),'--target',str(path)]
         if serial: cmd+=['--serial',serial]
+        if select_sources:
+            sources=filedialog.askopenfilenames(parent=self,initialdir=root/'Include'/'scripts'/'groovy',title='Seleciona todos os steps, hooks e dependências necessários',filetypes=[('Groovy','*.groovy')])
+            if not sources:return
+            for source in sources: cmd+=['--source',str(source)]
         if debug:
             port=simpledialog.askinteger('Debug JVM','Porta local JDWP:',initialvalue=5005,minvalue=1024,maxvalue=65535,parent=self)
             if not port:return
             cmd+=['--debug','--port',str(port)]
-        self.log(f'\n[Native MVP · {kind} · {path.relative_to(root)}]\n')
+        self.log(f'\n[Native MVP 0.3.1 · {kind} · {path.relative_to(root)}]\n')
         self.start_process(cmd,cwd=root)
     def run_external(self):
         root=self.require_project();

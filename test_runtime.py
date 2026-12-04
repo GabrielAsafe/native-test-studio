@@ -37,6 +37,16 @@ class RunnerTests(unittest.TestCase):
     def test_artifacts(self):
         from execution import artifact
         s=project.create_case(self.root,'A');self.assertEqual(artifact(self.root,s)[0],'case');self.assertEqual(artifact(self.root,'Test Cases/A.tc')[0],'case')
+    def test_source_scope(self):
+        root=self.root
+        repo=root/'Include/scripts/groovy/repo';repo.mkdir(parents=True,exist_ok=True)
+        a=repo/'A.groovy';a.write_text('class A {}');b=repo/'B.groovy';b.write_text('class B {}')
+        self.assertEqual(runner.selected_sources(root,'groovy',a,None),[])
+        self.assertEqual(runner.selected_sources(root,'case',a,None),[a,b])
+        self.assertEqual(runner.selected_sources(root,'case',a,[str(a)]),[a])
+        with self.assertRaises(StudioError):runner.selected_sources(root,'case',a,['../outside.groovy'])
+    def test_tap_point(self):
+        d=FakeDevice();execute(d,'tapPoint',['10','20']);self.assertEqual(d.actions,[(10,20)])
     def test_report_and_suite_failure(self):
         import json
         for x in ('A','B'):project.create_case(self.root,x)
@@ -74,12 +84,40 @@ public class Harness {
 }''')
         fail=cls.base/'FailHarness.java';fail.write_text('''import com.kms.katalon.core.util.KeywordUtil;
 public class FailHarness {public static void main(String[] args){KeywordUtil.markFailed("intentional failure");System.out.println("continued");}}''')
-        subprocess.run(['javac','-g','-d',str(cls.classes),*map(str,(runner.RUNTIME/'src').rglob('*.java')),str(harness),str(fail)],check=True)
+        compat=cls.base/'CompatHarness.java';compat.write_text('''import com.kms.katalon.core.mobile.keyword.MobileBuiltInKeywords;
+import com.kms.katalon.core.mobile.helper.MobileElementCommonHelper;
+import com.kms.katalon.core.testobject.*;
+import com.kms.katalon.core.testobject.MobileTestObject.MobileLocatorStrategy;
+import com.kms.katalon.core.annotation.Keyword;
+import com.kms.katalon.core.checkpoint.Checkpoint;
+import static com.kms.katalon.core.checkpoint.CheckpointFactory.findCheckpoint;
+import static com.kms.katalon.core.testcase.TestCaseFactory.findTestCase;
+import static com.kms.katalon.core.testdata.TestDataFactory.findTestData;
+import internal.GlobalVariable;
+public class CompatHarness {
+ @Keyword public static void main(String[] args) {
+  var old=new MobileTestObject("old");old.setMobileLocatorStrategy(MobileLocatorStrategy.XPATH);old.setMobileLocator("//*[@text='Add']");
+  MobileBuiltInKeywords.tap(old,0);
+  var props=new TestObject("props");props.addProperty("resource-id",ConditionType.EQUALS,"add-product-button");props.addProperty("text",ConditionType.CONTAINS,"Ad");
+  if(!MobileBuiltInKeywords.verifyElementVisible(props,0))throw new AssertionError("props");
+  MobileElementCommonHelper.tapAtPosition(10,20);
+  try{findCheckpoint("missing");throw new AssertionError("unsupported did not fail");}catch(UnsupportedOperationException ok){}
+  try{findTestCase("missing");throw new AssertionError();}catch(UnsupportedOperationException ok){}
+  try{findTestData("missing");throw new AssertionError();}catch(UnsupportedOperationException ok){}
+  try{new TestObject("unsupported").addProperty("text",ConditionType.MATCHES_REGEX,".*").xpath();throw new AssertionError();}catch(UnsupportedOperationException ok){}
+  System.out.println("compat-ok");
+ }
+}''')
+        subprocess.run(['javac','-g','-d',str(cls.classes),*map(str,(runner.RUNTIME/'src').rglob('*.java')),str(harness),str(fail),str(compat)],check=True)
     @classmethod
     def tearDownClass(cls):cls.tmp.cleanup()
     def test_real_java_to_python_to_fake_adb(self):
         env=dict(os.environ,NATIVE_PYTHON=sys.executable,NATIVE_BRIDGE=str(runner.RUNTIME/'bridge.py'),NATIVE_ADB=str(self.adb),NATIVE_SERIAL='fake',NATIVE_PROJECT=str(self.root),FAKE_LOG=str(self.log))
         r=subprocess.run(['java','-cp',str(self.classes),'nativebridge.RunMain','script','Harness'],env=env,capture_output=True,text=True,timeout=25);self.assertEqual(r.returncode,0,r.stdout+r.stderr);self.assertIn('shell input tap 300 850',self.log.read_text());self.assertIn('[WARN]',r.stdout)
+    def test_legacy_and_properties(self):
+        env=dict(os.environ,NATIVE_PYTHON=sys.executable,NATIVE_BRIDGE=str(runner.RUNTIME/'bridge.py'),NATIVE_ADB=str(self.adb),NATIVE_SERIAL='fake',NATIVE_PROJECT=str(self.root),FAKE_LOG=str(self.log))
+        r=subprocess.run(['java','-cp',str(self.classes),'nativebridge.RunMain','script','CompatHarness'],env=env,capture_output=True,text=True,timeout=25)
+        self.assertEqual(r.returncode,0,r.stdout+r.stderr);self.assertIn('compat-ok',r.stdout);self.assertIn('shell input tap 10 20',self.log.read_text())
     def test_continue_failure_sets_exit_code(self):
         r=subprocess.run(['java','-cp',str(self.classes),'nativebridge.RunMain','script','FailHarness'],capture_output=True,text=True);self.assertEqual(r.returncode,1);self.assertIn('continued',r.stdout)
 if __name__=='__main__':unittest.main()

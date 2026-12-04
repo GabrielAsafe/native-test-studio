@@ -22,6 +22,7 @@ def size(d):
     return Image.open(io.BytesIO(d.run('exec-out','screencap','-p'))).size
 
 def execute(d, op, args):
+    if op=='tapPoint': d.tap(*map(int,args)); return ''
     if op=='size': return str(size(d)[int(args[0])])
     if op=='launch': d.execute({'kind':'launch','value':args[0]}); return ''
     if op=='close':
