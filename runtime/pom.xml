@@ -1,0 +1,5 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion><groupId>native.studio</groupId><artifactId>runtime</artifactId><version>0.3.0</version><dependencies>
+<dependency><groupId>org.apache.groovy</groupId><artifactId>groovy</artifactId><version>4.0.33</version></dependency>
+<dependency><groupId>io.cucumber</groupId><artifactId>cucumber-java</artifactId><version>7.20.1</version></dependency>
+<dependency><groupId>org.seleniumhq.selenium</groupId><artifactId>selenium-api</artifactId><version>4.27.0</version></dependency>
+</dependencies></project>
