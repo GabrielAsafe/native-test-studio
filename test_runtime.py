@@ -19,6 +19,35 @@ class RunnerTests(unittest.TestCase):
         self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup);self.root=project.new_project(Path(self.tmp.name)/'tests')
     def test_tap(self):
         d=FakeDevice();execute(d,'tap',["//*[@resource-id='add-product-button']",'0']);self.assertEqual(d.actions,[(300,850)])
+    def test_tap_diagnostics_and_missing_element(self):
+        import contextlib, io, json
+        from PIL import Image
+        d=FakeDevice();d.serial='fake';d.screen=lambda:Image.new('RGB',(100,100),'white')
+        log=io.StringIO()
+        with contextlib.redirect_stderr(log),patch.dict(os.environ,{'NATIVE_REPORT':str(self.root/'Reports')}):
+            execute(d,'tap',["//*[@resource-id='add-product-button']",'0'])
+            self.assertIn('[ADB TAP] Enviar input tap 300 850',log.getvalue())
+            self.assertIn('[ADB TAP] Comando concluído',log.getvalue())
+            log.truncate(0);log.seek(0)
+            with self.assertRaises(StudioError):execute(d,'tap',["//*[@resource-id='missing']",'0'])
+            self.assertIn('Nenhum toque enviado',log.getvalue())
+            self.assertNotIn('[ADB TAP] Enviar',log.getvalue())
+        self.assertEqual(d.actions,[(300,850)])
+        evidence=next((self.root/'Reports').glob('lookup-*/lookup.json'))
+        self.assertEqual(json.loads(evidence.read_text())['matches'],0)
+        self.assertIn('add-product-button',(evidence.parent/'hierarchy.xml').read_text())
+        self.assertTrue((evidence.parent/'screen.png').exists())
+    def test_tap_failure_and_disabled_element(self):
+        import contextlib, io
+        d=FakeDevice();d.tree=lambda:Hierarchy(XML.replace(b'clickable="true"',b'clickable="true" enabled="false"'))
+        with self.assertRaisesRegex(StudioError,'desativado'):execute(d,'tap',["//*[@text='Add']",'0'])
+        self.assertEqual(d.actions,[])
+        d.tree=lambda:Hierarchy(XML)
+        def failed(*args):raise StudioError('ADB failed')
+        d.tap=failed
+        log=io.StringIO()
+        with contextlib.redirect_stderr(log),self.assertRaisesRegex(StudioError,'ADB failed'):execute(d,'tap',["//*[@text='Add']",'0'])
+        self.assertIn('[ADB TAP] Enviar',log.getvalue());self.assertNotIn('Comando concluído',log.getvalue())
     def test_visibility(self):
         d=FakeDevice();self.assertEqual(execute(d,'visible',["//*[@text='Add']",'0']),'true');self.assertEqual(execute(d,'visible',["//*[@text='Other']",'0']),'false');self.assertEqual(execute(d,'absent',["//*[@text='Other']",'0']),'true')
     def test_ambiguity_fails(self):

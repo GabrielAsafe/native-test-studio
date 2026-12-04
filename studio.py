@@ -612,7 +612,7 @@ class Studio(tk.Tk):
             self.debug_port=None;self.debug_attaching=False
         mode='DEBUG' if debug else 'RUN'
         self.active_target=path;self.debug_state='starting' if debug else 'running';self.update_debug_buttons();self.launch_mode.set(mode+' · ativo');self.debug_status.set(mode+' · A compilar…');self.debug_location=None;self.mark_debug_line();self.clear_debug_panels()
-        self.log(f'\n[Native MVP 0.5.3 · {mode} · {kind} · {path.relative_to(root)}]\n')
+        self.log(f'\n[Native MVP 0.5.4 · {mode} · {kind} · {path.relative_to(root)}]\n')
         if debug:self.log(f'[DEBUG] {len(self.breakpoints)} breakpoint(s) locais; JDWP ativado na porta {self.debug_port}.\n')
         elif self.breakpoints:self.log(f'[RUN] {len(self.breakpoints)} breakpoint(s) serão ignorados. Para parar no código, usa Debug (F6).\n')
         self.keyword_active=False;self.active_xpath='';self.mobile_action_label.set('');self.start_process(cmd,cwd=root);self.editor.configure(state='disabled');self.devices.configure(state='disabled');self.run_picker.configure(state='disabled');self.launch_run_button.configure(state='disabled');self.launch_debug_button.configure(state='disabled');self.invalidate_capture()
@@ -688,7 +688,7 @@ class Studio(tk.Tk):
         elif kind=='RUNNING':
             self.debug_state='running';self.update_debug_buttons();self.debug_status.set('DEBUG · A executar…');self.debug_location=None;self.pause_capture_pending=False;self.mark_debug_line();self.clear_debug_panels();self.invalidate_capture()
         elif kind=='PAUSED':
-            reason,cls,src,line,method=fields;line=int(line);self.debug_state='paused';self.update_debug_buttons();self.keyword_active=False;self.active_xpath='';self.debug_status.set(f'Pausado · {src.rsplit("/",1)[-1]}:{line}');self.log(f'[Debug] {reason} · {cls}.{method} ({src}:{line})\n')
+            reason,cls,src,line,method=fields;line=int(line);self.debug_state='paused';self.update_debug_buttons();self.keyword_active=False;self.active_xpath='';self.debug_status.set(f'Pausado · {src.rsplit("/",1)[-1]}:{line}');self.log(f'[Debug] {reason} · {cls}.{method} ({src}:{line}) — antes da instrução.\n')
             self.invalidate_capture();self.pause_capture_pending=bool(self.device);self.pause_deadline=time.monotonic()+8;self.request_capture('screen');self.request_capture('tree')
             path=source_file(self.rootdir,cls,src)
             self.debug_location=(path,line) if path else None
@@ -706,10 +706,13 @@ class Studio(tk.Tk):
             elif kind=='ERROR' and not self.debug_armed:self.stop_process()
     def jdb(self,cmd):
         if not self.debugproc or self.debug_state!='paused':
-            self.status.set('Step/Resume disponível quando o debugger estiver pausado.');return
+            self.status.set('Step/Resume disponível quando o debugger estiver pausado.');self.log('[Debug] Comando '+cmd+' ignorado: execução não está pausada.\n');return
         if cmd in ('cont','step','next','out'):
-            if self.pause_capture_pending:
-                self.status.set('A aguardar a captura deste breakpoint; tenta novamente.');return
+            # Capture is read-only and must never silently block a VM command.
+            if self.pause_capture_pending:self.log('[Inspector] Captura pendente; a avançar sem esperar pela hierarquia.\n')
+            self.pause_capture_pending=False;self.invalidate_capture()
+            location=f'{self.debug_location[0].name}:{self.debug_location[1]}' if self.debug_location else 'linha atual'
+            self.log(f'[Debug] {cmd} solicitado em {location}; a executar.\n')
             self.debug_state='resuming';self.update_debug_buttons();self.debug_status.set('A retomar…')
         self.send(cmd,self.debugproc)
     def breakpoint(self,line=None):

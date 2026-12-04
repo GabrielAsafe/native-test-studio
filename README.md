@@ -1,4 +1,4 @@
-# Native Test Studio — v0.5.3 MVP
+# Native Test Studio — v0.5.4 MVP
 
 Editor Python/Tkinter inspirado no IntelliJ. Trabalha diretamente nos ficheiros do projeto Katalon, mantendo a execução Android independente (Groovy JVM + Cucumber + ADB/XPath). Não requer KRE. As APIs ainda não suportadas não simulam sucessos. Esta versão não é uma substituição integral do runtime Katalon.
 
@@ -110,3 +110,7 @@ NATIVE_GROOVY_TEST=1 python -m unittest -v test_groovy_debug
 ```
 
 Este teste cria um projeto temporário, executa o `.tc` que chama a feature, regista um breakpoint em `Smoke.groovy` e confirma a pausa antes de retomar. Não seleciona nem controla um dispositivo real. Requer Maven/JDK e os JARs Groovy/Cucumber; alternativamente definir `NATIVE_TEST_CLASSPATH`. Este teste é opt-in e não foi executado no ambiente de desenvolvimento desta correção (JARs não disponíveis). Os testes com JVM Java real continuam a ser executados normalmente.
+
+## Diagnóstico de taps (0.5.4)
+
+F8 executa a instrução atual mesmo quando a captura ainda está a atualizar; a consola informa se a hierarquia está pendente. Um breakpoint para antes da linha. `[Mobile] tap` significa entrada no keyword, `[TAP]` identifica o resultado da pesquisa, `[ADB TAP] Enviar` indica a tentativa de envio e `[ADB TAP] Comando concluído` confirma apenas o retorno do comando ADB, não a reação da aplicação. Um XPath inexistente ou ambíguo nunca gera um tap. O relatório guarda a hierarquia efetivamente pesquisada em `lookup-*/hierarchy.xml`, `lookup.json` e, quando possível, uma captura posterior `screen.png` (pode já ter mudado). Estes ficheiros podem conter dados do ecrã; não partilhar sem rever. O projeto Katalon não necessita de alterações.

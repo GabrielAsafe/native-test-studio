@@ -147,7 +147,7 @@ def run(args):
     except (StudioError,OSError,ValueError) as e:
         error=str(e); print('[FAIL] '+error,flush=True)
     finally:
-        p.atomic(report/'summary.json',json.dumps({'engine':'Native Test Studio 0.5.3 MVP','mode':'DEBUG' if args.debug else 'RUN','target':path.relative_to(root).as_posix(),'status':final,'error':error,'results':results,'seconds':round(time.monotonic()-started,2)},ensure_ascii=False,indent=2)+'\n')
+        p.atomic(report/'summary.json',json.dumps({'engine':'Native Test Studio 0.5.4 MVP','mode':'DEBUG' if args.debug else 'RUN','target':path.relative_to(root).as_posix(),'status':final,'error':error,'results':results,'seconds':round(time.monotonic()-started,2)},ensure_ascii=False,indent=2)+'\n')
         print(f'[{final}] Report: {report}',flush=True)
     return 0 if final=='PASS' else 130 if final=='ABORTED' else 1
 

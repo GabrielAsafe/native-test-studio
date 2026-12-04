@@ -53,7 +53,7 @@ class StudioPipelineTests(unittest.TestCase):
                         self.assertEqual(app.file,src);self.assertEqual(app.tree.focus(),item);self.assertEqual(str(app.editor.tag_ranges('debugline')[0]),'4.0');self.assertEqual(app.debug_state,'paused');self.assertTrue(all(not b.instate(['disabled']) for b in app.debug_buttons))
                         def hover():app.hover(SimpleNamespace(x=int(app.offset[0]+20*app.scale),y=int(app.offset[1]+30*app.scale)))
                         hover();self.assertIn('add-product-button',app.inspect.get());self.assertTrue(app.canvas.find_withtag('hover-tip'))
-                        app.jdb('next');self.assertEqual(sent[-1],'next');app.handle_debug('RUNNING',[]);device.state='after';app.handle_debug('PAUSED',['step','repo.US3','repo/US3.groovy','5','test']);wait_capture('product-name-input')
+                        app.pause_capture_pending=True;app.jdb('next');self.assertEqual(sent[-1],'next');self.assertIn('Captura pendente; a avançar',app.console.get('1.0','end'));app.handle_debug('RUNNING',[]);device.state='after';app.handle_debug('PAUSED',['step','repo.US3','repo/US3.groovy','5','test']);wait_capture('product-name-input')
                         hover();self.assertIn('product-name-input',app.inspect.get());self.assertNotIn('add-product-button',app.inspect.get());self.assertEqual(str(app.editor.tag_ranges('debugline')[0]),'5.0')
                 finally:
                     if app:

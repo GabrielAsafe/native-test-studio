@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """One Android keyword per process. stdout is a machine result; stderr is diagnostic."""
-import base64, io, os, re, shlex, sys, time
+import base64, io, os, re, shlex, sys, time, uuid, json
+from lxml import etree
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from android import Device, StudioError
@@ -13,23 +14,51 @@ def trace(event,*fields):
         print('@NATIVE\t'+event+''.join('\t'+base64.b64encode(str(x).encode()).decode() for x in fields),file=sys.stderr,flush=True)
 
 
+def diagnostic(message):
+    print(message,file=sys.stderr,flush=True)
+
+
+def save_lookup_failure(device, tree, xp, reason, count):
+    # Preserve the hierarchy actually used in the failed lookup, not a later dump.
+    report=os.environ.get('NATIVE_REPORT')
+    if not report:return
+    try:
+        folder=Path(report)/('lookup-'+uuid.uuid4().hex[:10]);folder.mkdir(parents=True)
+        (folder/'hierarchy.xml').write_bytes(etree.tostring(tree.root,encoding='utf-8',xml_declaration=True,pretty_print=True))
+        (folder/'lookup.json').write_text(json.dumps({'xpath':xp,'reason':reason,'matches':count,'serial':getattr(device,'serial',None)},ensure_ascii=False,indent=2),encoding='utf-8')
+        try:device.screen().save(folder/'screen.png')
+        except Exception as e:diagnostic('[Diagnóstico] Screenshot indisponível: '+str(e))
+        diagnostic('[Diagnóstico XPath] '+str(folder))
+    except Exception as e:diagnostic('[Diagnóstico] Não foi possível guardar: '+str(e))
+
+
 def find(device, xp, timeout, absent=False):
     deadline=time.monotonic()+max(0, float(timeout))
     while True:
-        found=device.tree().matches(xp)
+        tree=device.tree();found=tree.matches(xp)
         if absent and not found: return None
         if not absent and len(found)==1: return found[0]
-        if not absent and len(found)>1: raise StudioError(f'XPath ambíguo ({len(found)}): {xp}')
+        if not absent and len(found)>1:
+            save_lookup_failure(device,tree,xp,'ambiguous',len(found))
+            raise StudioError(f'XPath ambíguo ({len(found)}): {xp}; nenhum toque enviado')
         if time.monotonic()>=deadline:
-            print(f'[XPath] {len(found)} correspondências; timeout {timeout}s: {xp}',file=sys.stderr)
+            diagnostic(f'[XPath] {len(found)} correspondências; timeout {timeout}s: {xp}')
+            save_lookup_failure(device,tree,xp,'timeout',len(found))
             raise NotFound(f'Condição não satisfeita: {xp}')
         time.sleep(.2)
+
+
+def send_tap(device,x,y):
+    diagnostic(f'[ADB TAP] Enviar input tap {x} {y} (dispositivo {getattr(device,"serial","?")})')
+    device.tap(x,y)
+    diagnostic('[ADB TAP] Comando concluído (não confirma mudança do ecrã).')
+
 
 def size(d):
     return Image.open(io.BytesIO(d.run('exec-out','screencap','-p'))).size
 
 def execute(d, op, args):
-    if op=='tapPoint': d.tap(*map(int,args)); return ''
+    if op=='tapPoint': send_tap(d,*map(int,args)); return ''
     if op=='size': return str(size(d)[int(args[0])])
     if op=='launch': d.execute({'kind':'launch','value':args[0]}); return ''
     if op=='close':
@@ -46,9 +75,15 @@ def execute(d, op, args):
     if op in ('visible','absent'):
         try: find(d,xp,timeout,op=='absent'); return 'true'
         except NotFound: return 'false'
-    n=find(d,xp,timeout)
+    try:n=find(d,xp,timeout)
+    except StudioError:
+        if op=='tap':diagnostic('[TAP] Nenhum toque enviado: localização do elemento falhou.')
+        raise
     trace('TARGET',xp,n.attrs.get('resource-id',''),','.join(map(str,n.bounds)))
-    if op=='tap': d.tap(*n.center)
+    if op=='tap':
+        diagnostic(f'[TAP] 1 correspondência; resource-id={n.attrs.get("resource-id","")} bounds={n.bounds} clickable={n.attrs.get("clickable","?")} enabled={n.attrs.get("enabled","?")}')
+        if n.attrs.get('enabled')=='false':raise StudioError('Elemento desativado; nenhum toque enviado.')
+        send_tap(d,*n.center)
     elif op=='hold':
         x,y=map(str,n.center); d.run('shell','input','swipe',x,y,x,y,str(int(float(values[0])*1000)))
     elif op=='text': return n.attrs.get('text','')
@@ -70,10 +105,10 @@ def main():
     try:
         serial=os.environ.get('NATIVE_SERIAL','')
         if not serial: raise StudioError('Seleciona dispositivo Android (--serial)')
-        op,*args=sys.argv[1:]; trace('ACTION_START',op,args[0] if args and op in ('visible','absent','tap','hold','text','attribute','set','clear') else '')
+        op,*args=sys.argv[1:]; diagnostic('[Keyword] INÍCIO '+op); trace('ACTION_START',op,args[0] if args and op in ('visible','absent','tap','hold','text','attribute','set','clear') else '')
         result=execute(Device(os.environ.get('NATIVE_ADB','adb'),serial),op,args)
         trace('ACTION_END',op,'false' if result=='false' and op in ('visible','absent') else 'ok')
-        print(base64.b64encode(result.encode()).decode()); return 0
+        diagnostic('[Keyword] FIM '+op+(' · resultado='+result if op in ('visible','absent') else ' · OK')); print(base64.b64encode(result.encode()).decode()); return 0
     except Exception as e:
         trace('ACTION_END',locals().get('op','?'),'error'); print(str(e),file=sys.stderr); return 1
 if __name__=='__main__': raise SystemExit(main())
