@@ -1,0 +1,32 @@
+# Local Python environment and caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+# JVM / Node build artifacts
+*.class
+*.jar
+*.apk
+node_modules/
+target/
+build/
+dist/
+# Local IDE and test-project state
+.idea/
+.vscode/
+.native-studio.json
+.native-*
+Reports/
+*.log
+.env
+.env.*
+!.env.example
+# OS files and local archives
+.DS_Store
+*.zip
+*.bundle

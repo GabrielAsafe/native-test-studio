@@ -1,0 +1,63 @@
+{
+  "feature": "Feature: Product inventory management\n\n  Scenario: Manual Product Insertion\n    Given I am on the inventory page\n    When I click on the Insert Product button\n    And I select the manual insertion option\n    And I fill in the mandatory fields\n    And I confirm the insertion\n    Then the new product will be added to the inventory\n",
+  "mapping": {
+    "I am on the inventory page": [
+      {
+        "kind": "launch",
+        "xpath": "",
+        "value": "com.simpdabelle.smartpantry",
+        "timeout": 10
+      },
+      {
+        "kind": "verify visible",
+        "xpath": "//*[@resource-id='add-product-button' or @resource-id='com.simpdabelle.smartpantry:id/add-product-button']",
+        "value": "",
+        "timeout": 10
+      }
+    ],
+    "I click on the Insert Product button": [
+      {
+        "kind": "tap",
+        "xpath": "//*[@resource-id='add-product-button' or @resource-id='com.simpdabelle.smartpantry:id/add-product-button']",
+        "value": "",
+        "timeout": 10
+      }
+    ],
+    "I select the manual insertion option": [
+      {
+        "kind": "tap",
+        "xpath": "//*[@resource-id='manual-insertion-button' or @resource-id='com.simpdabelle.smartpantry:id/manual-insertion-button']",
+        "value": "",
+        "timeout": 10
+      }
+    ],
+    "I fill in the mandatory fields": [
+      {
+        "kind": "set text",
+        "xpath": "//*[@resource-id='product-name-input' or @resource-id='com.simpdabelle.smartpantry:id/product-name-input']",
+        "value": "produto1",
+        "timeout": 10
+      }
+    ],
+    "I confirm the insertion": [
+      {
+        "kind": "scroll and tap",
+        "xpath": "//*[@resource-id='save-product-button' or @resource-id='com.simpdabelle.smartpantry:id/save-product-button']",
+        "value": "",
+        "timeout": 10
+      }
+    ],
+    "the new product will be added to the inventory": [
+      {
+        "kind": "verify visible",
+        "xpath": "//*[@text='produto1']",
+        "timeout": 10,
+        "value": ""
+      }
+    ]
+  },
+  "appid": "com.simpdabelle.smartpantry",
+  "class": "US3Generated",
+  "package": "repo",
+  "name": "US3Generated"
+}
